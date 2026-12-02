@@ -157,6 +157,17 @@ try {
   await pcClose("task6", "default");
   await count("6. close", 0);
 
+  // 7. Two conversations that both name no work space: pc-browser gives both the same engine session
+  // (dccb-pc-default) on the same work space. What does the second one's page do to the first one's?
+  must("dccb-pc-default", "--cdp", cdp("default"), "open", page("/work?A"));
+  const before = await tabs();
+  must("dccb-pc-default", "--cdp", cdp("default"), "open", page("/work?B"));
+  const after = await tabs();
+  const urls = await inWorker("chrome.storage.session.get('v8TabWorkspaces').then(s => chrome.tabs.query({}).then(all => all.filter(t => s.v8TabWorkspaces?.[t.id]).map(t => t.url)))");
+  rows.push(`7. same name, two conversations: AI tabs ${before.ai.length} -> ${after.ai.length}; their pages: ${urls.join(" ")}`);
+  await pcClose("dccb-pc-default", "default");
+  await count("7. close", 0);
+
   console.log(rows.join("\n"));
   console.log("ALL CLOSE LIVE CHECKS PASSED");
 } catch (error) {
