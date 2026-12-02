@@ -42,7 +42,7 @@ DCCB Browser Bridge lets the AI on **a DCCB server (HOME) that you run yourself*
 - **Web page content of tabs the AI opened**: when the AI asks, the extension reads the page structure, text, screenshots and network requests of the tabs the AI itself opened, through `chrome.debugger`, and sends them to your server. It does not read the tabs you use.
 - **Requests with your login cookies (fetch)**: when the AI asks, the extension fetches a URL through Chrome's network and sends the response to your server. The site's cookies may be sent with that request. The extension does not read or forward cookie values themselves.
 - **Connection data**: the server address, enrollment tokens (the login), a random browser identifier, the device name, the last connection time and on/off settings are kept in this Chrome's extension storage (`chrome.storage`). The last server address is also kept so the address field can be filled in again when a login ends.
-- **Which tabs are the AI's**, and whether you have looked at them: remembered only for the current Chrome session (gone when Chrome restarts).
+- **Which tabs are the AI's**: remembered only for the current Chrome session (gone when Chrome restarts).
 
 ### What it does not do
 - It uses no advertising, analytics or tracking.

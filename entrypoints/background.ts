@@ -1,5 +1,5 @@
 /**
- * DCCB Browser Bridge — MV3 service worker (6.1.0).
+ * DCCB Browser Bridge — MV3 service worker (6.2.0).
  *
  * Keeps a WebSocket to the person's DCCB HOME relay. Page work arrives as `pipe_*` frames: a thin
  * chrome.debugger channel that agent-browser on the HOME drives (`pc-browser`, lib/pipe.ts).
@@ -17,7 +17,7 @@ import { dispatch, toolNames } from "./lib/registry";
 import { installDetachListener, onDetach, setExecutionEnabled } from "./lib/cdp";
 import { closeAllPipes, closePipe, handlePipeCommand, installPipe, openPipe, pipeChannelCount } from "./lib/pipe";
 import { abortAllFetches } from "./lib/tools/fetch";
-import { clearTargetTabIfMatches, focusPopupTarget, installNewTabAdopter, pendingAdoptions, stopAiWork, resumeAiWork, installSeenWatch, LAST_WORKSPACE_KEY, listAiTabs, migrateFromTabGroups, ownerOf, removeAiTabs, popupTarget, setAiTabGroupingEnabled, setLastWorkspace } from "./lib/target";
+import { clearTargetTabIfMatches, focusPopupTarget, installNewTabAdopter, pendingAdoptions, stopAiWork, resumeAiWork, installTabWatch, forgetOldConnection, LAST_WORKSPACE_KEY, listAiTabs, migrateFromTabGroups, ownerOf, removeAiTabs, popupTarget, setAiTabGroupingEnabled, setLastWorkspace } from "./lib/target";
 import * as auth from "./lib/v8-auth";
 import type { ConnectionIssue } from "./lib/v8-auth";
 import { badgeFor, updateAvailable } from "./lib/badge";
@@ -576,7 +576,7 @@ export default defineBackground(() => {
   // Pages a controlled tab opens (target=_blank, window.open) join its work space, confirmed by
   // webNavigation's sourceTabId; Chrome's own focus change for them is undone.
   installNewTabAdopter();
-  installSeenWatch();
+  installTabWatch();
   // The popup shows the AI's page: refresh it when an AI tab's title, address or icon changes.
   let refreshTimer: ReturnType<typeof setTimeout> | null = null;
   chrome.tabs.onUpdated.addListener((tabId, change) => {
@@ -609,6 +609,11 @@ export default defineBackground(() => {
       closeSocket,
       // Before the relay bound this socket the new name waits: it is sent right after binding (handleMessage).
       announceName: name => { if (bound) { send({ type: "extension_rename", name }); socketName = name; } },
+      // A new code: end the old connection's work and close its AI tabs before the new socket opens.
+      newLogin: async () => {
+        await stopWorkAndCloseAiTabs(async () => closeSocket());
+        await forgetOldConnection();
+      },
       onChange: snap => {
         const on = snap.state === "connected" || snap.state === "connecting";
         if (on) resumeAiWork();

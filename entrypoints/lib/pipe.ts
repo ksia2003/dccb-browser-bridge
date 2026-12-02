@@ -21,8 +21,8 @@
 //   - frames ride Browser Bridge's relay WebSocket as pipe_* messages, one channel per engine;
 //   - a channel may attach only to the tabs the AI opened for its work space (lib/target.ts; the
 //     original accepts any tabId); the next engine of the work space gets those tabs back instead
-//     of a new one (owner 11-06); they close only when the AI says it is done, and not once the
-//     person has looked at them (6.0.0, owner 11-08);
+//     of a new one (owner 11-06); they close when the AI says it is done, all of them (6.2.0,
+//     owner 12-02); a tab one of them opens joins only when the AI's input opened it (target.ts);
 //   - attach goes through lib/cdp.ts: focus emulation, the mute guard, Bridge on/off;
 //   - Input.* goes through cdp.sendInput (Claude in Chrome's draw-if-held, 5 s acknowledgement:
 //     an unacknowledged input is an error, never a silent "done");
@@ -32,7 +32,7 @@
 //     leaves Page.captureScreenshot unanswered, so each click cost 3 × 2 s (owner PC 11-07).
 
 import * as cdp from "./cdp";
-import { createControlledTab, isControlledTab, listDccbTabs, normalizeWorkspace, releaseTab, removeAiTabs, setStoppedByPerson, stoppedByPerson, wasSeen } from "./target";
+import { createControlledTab, isControlledTab, listAiTabs, listDccbTabs, noteAiInput, normalizeWorkspace, onAdopted, removeAiTabs, setStoppedByPerson, stoppedByPerson } from "./target";
 import type { PipeCommand, PipeEvent, PipeResponse } from "../../shared/protocol";
 
 type Send = (frame: PipeResponse | PipeEvent) => void;
@@ -59,22 +59,13 @@ const CAPTURE_WAIT_MS = 1_500;
 const SCREENCAST_WAIT_MS = 8_000;
 const DRAW_FRAME_WAIT_MS = 2_000;
 
-/**
- * The AI is done: a tab the person has looked at (to log in, solve a captcha, see the result) or
- * has in front of them now becomes theirs; the rest close.
- */
+/** The AI is done: every tab it opened for the work space closes, looked at or not (6.2.0, owner 12-02). */
 async function letGo(tabs: chrome.tabs.Tab[]): Promise<number[]> {
-  const closing: number[] = [];
-  for (const tab of tabs) {
-    if (tab.id === undefined) continue;
-    if (tab.active || await wasSeen(tab.id)) await releaseTab(tab.id);
-    else closing.push(tab.id);
-  }
+  const closing = tabs.flatMap(tab => tab.id === undefined ? [] : [tab.id]);
   if (closing.length) await removeAiTabs(closing).catch(error => console.log("[bb pipe] closing AI tabs failed", String(error)));
   return closing;
 }
 
-/** The AI is done with a work space (`pc-browser close`): its tabs close now. */
 /** What the engine hears after the person stopped the work space (it may not open or attach again). */
 export const PERSON_STOP_MESSAGES = {
   closed: "the person closed the AI's tab. Ask them in chat whether to go on; if they agree, run pc-browser close and start again.",
@@ -92,6 +83,19 @@ export async function closeWorkspaceTabs(workspaceValue: unknown): Promise<numbe
   await setStoppedByPerson(workspace, null);
   onChange();
   return closed;
+}
+
+/**
+ * `pc-browser close --all`: close the AI tabs of every work space no engine is using now. A work space
+ * an engine is attached to is another task's (or this one's, still open): it is left and named.
+ */
+export async function closeIdleWorkspaces(): Promise<{ closed: number[]; busy: string[] }> {
+  const busy = new Set([...channels.values()].map(entry => entry.workspace));
+  const idle = new Set<string>();
+  for (const { workspace } of await listAiTabs()) if (!busy.has(workspace)) idle.add(workspace);
+  const closed: number[] = [];
+  for (const workspace of idle) closed.push(...await closeWorkspaceTabs(workspace));
+  return { closed, busy: [...busy].sort() };
 }
 
 
@@ -140,11 +144,13 @@ export function installPipe(sendFrame: Send, changed: () => void, refuse: () => 
       if (reason === "canceled_by_user") void setStoppedByPerson(channel.workspace, "cancelled");
     }
   });
-  chrome.tabs.onCreated.addListener(tab => {
-    // A tab opened by a channel's tab (window.open, target=_blank) joins that work space.
-    if (tab.id === undefined || tab.openerTabId === undefined) return;
+  // A tab an AI tab opened (window.open, target=_blank) joins its work space only once target.ts has
+  // made it the AI's (the AI's input opened it); the opener alone is not enough, a person may have
+  // opened it from the AI's page.
+  onAdopted((tab, workspace) => {
+    if (tab.id === undefined) return;
     for (const [id, channel] of channels) {
-      if (!channel.known.has(tab.openerTabId)) continue;
+      if (channel.workspace !== workspace || channel.known.has(tab.id)) continue;
       channel.known.add(tab.id);
       event(id, "chrome.tabs.onCreated", [tabForWire(tab)]);
     }
@@ -315,6 +321,7 @@ async function run(channelId: string, entry: Channel, method: string, params: un
       if (!entry.attached.has(tabId)) throw new Error(`tab ${tabId} is not attached`);
       const cdpMethod = String(params[1]);
       const cdpParams = (params[2] ?? {}) as Record<string, unknown>;
+      if (cdpMethod.startsWith("Input.")) noteAiInput(tabId);
       if (cdpMethod.startsWith("Input.")) return await cdp.sendInput(tabId, cdpMethod, cdpParams, { sessionId: target.sessionId, draw: drawFrame }) ?? {};
       if (cdpMethod === "Page.startScreencast" && !target.sessionId) entry.screencasts.add(tabId);
       if (cdpMethod === "Page.stopScreencast" && !target.sessionId) entry.screencasts.delete(tabId);

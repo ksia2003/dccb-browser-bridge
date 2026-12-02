@@ -1,8 +1,8 @@
 /**
- * lib/pipe.ts + lib/target.ts (6.0.0, owner 11-08): nothing disappears on its own. An engine that
+ * lib/pipe.ts + lib/target.ts: nothing disappears on a timer (6.0.0, owner 11-08). An engine that
  * leaves keeps its tabs (and lets go of the debugger, so Chrome's debugging bar goes away); `close`
- * closes only the tabs the person never looked at; a tab they looked at becomes theirs. AI tabs are
- * muted until the person looks at them.
+ * closes every tab the AI opened for the work space, looked at or not (6.2.0, owner 12-02); `close
+ * --all` closes the work spaces no engine is using. AI tabs are muted until the person looks at them.
  */
 import assert from "node:assert/strict";
 
@@ -40,7 +40,7 @@ globalThis.chrome = {
 const pipe = await import("../entrypoints/lib/pipe.ts");
 const target = await import("../entrypoints/lib/target.ts");
 pipe.installPipe(() => {}, () => {}, () => null);
-target.installSeenWatch();
+target.installTabWatch();
 const tick = (ms = 0) => new Promise(resolve => setTimeout(resolve, ms));
 
 await pipe.openPipe("c1", "default");
@@ -56,25 +56,25 @@ console.log("  PASS  an engine that leaves keeps its muted tab and detaches the 
 await pipe.openPipe("c2", "default");
 assert.deepEqual((await target.listDccbTabs("default")).map(tab => tab.id), [first.id], "the next engine gets the same tab back");
 const second = await target.createControlledTab("https://result.test/", "default");
-// The person looks at the second tab (it stays in front for a moment): it is seen and unmuted.
+// The person looks at the second tab (it stays in front for a moment): its sound comes on.
 tabs.get(second.id).active = true;
 await onActivated.emit({ tabId: second.id, windowId: 1 });
 await tick(1700);
-assert.equal(await target.wasSeen(second.id), true);
 assert.equal(tabs.get(second.id).muted, false, "looking at an AI tab turns its sound on");
-tabs.get(second.id).active = false;
-assert.deepEqual(await pipe.closeWorkspaceTabs("default"), [first.id], "close closes only the tab the person never looked at");
-assert.ok(tabs.has(second.id) && await target.ownerOf(second.id) === null, "the tab the person looked at stays and becomes theirs");
-console.log("  PASS  close closes the unseen tab; the one the person looked at stays theirs");
+assert.equal(await target.ownerOf(second.id), "default", "looking does not take the tab from the AI");
+assert.deepEqual((await pipe.closeWorkspaceTabs("default")).sort(), [first.id, second.id].sort(), "close closes every AI tab of the work space");
+assert.ok(!tabs.has(first.id) && !tabs.has(second.id), "the one the person looked at closes too");
+assert.equal(await target.closedByPerson("default"), false, "the AI closing its tabs is not the person stopping it");
+console.log("  PASS  close closes every AI tab of the work space, looked at or not");
 
-// A moment in front that Chrome takes back at once (a page an AI tab opened) is not looking.
+// A moment in front that Chrome takes back at once (a page an AI tab opened) does not turn the sound on.
 const blink = await target.createControlledTab("https://popup.test/", "other");
 tabs.get(blink.id).active = true;
 await onActivated.emit({ tabId: blink.id, windowId: 1 });
 tabs.get(blink.id).active = false;
 await tick(1700);
-assert.equal(await target.wasSeen(blink.id), false);
-console.log("  PASS  a tab Chrome shows for an instant is not counted as looked at");
+assert.equal(tabs.get(blink.id).muted, true);
+console.log("  PASS  a tab Chrome shows for an instant stays muted");
 
 // The person closes the work space's last AI tab: no new one opens until the AI finishes with close.
 await pipe.openPipe("c3", "mine");
@@ -111,3 +111,42 @@ assert.match(frames.at(-1)?.error ?? "", /pressed Cancel on Chrome's debugging b
 await pipe.closeWorkspaceTabs("cancel");
 assert.equal(await target.stoppedByPerson("cancel"), null, "close lifts it");
 console.log("  PASS  Cancel on the debugging bar stops the work space until the AI finishes with close");
+
+// Two work spaces stopped at once (Cancel detaches every engine together): both stay stopped.
+await Promise.all([target.setStoppedByPerson("a1", "cancelled"), target.setStoppedByPerson("a2", "cancelled")]);
+assert.equal(await target.stoppedByPerson("a1"), "cancelled");
+assert.equal(await target.stoppedByPerson("a2"), "cancelled", "neither stop is lost");
+await Promise.all([target.setStoppedByPerson("a1", null), target.setStoppedByPerson("a2", null)]);
+console.log("  PASS  stops recorded at the same moment are all kept");
+
+// close --all: every work space no engine is using closes; one an engine is attached to is left and named.
+pipe.installPipe(() => {}, () => {}, () => null);
+await pipe.openPipe("busy", "working");
+const [working] = await target.listDccbTabs("working");
+const idleOne = await target.createControlledTab("https://left.test/", "idle1");
+const idleTwo = await target.createControlledTab("https://left.test/", "idle2");
+const all = await pipe.closeIdleWorkspaces();
+assert.ok(all.closed.includes(idleOne.id) && all.closed.includes(idleTwo.id), JSON.stringify(all));
+assert.ok(!all.closed.includes(working.id) && tabs.has(working.id), "the work space an engine is using stays");
+assert.ok(all.busy.includes("working"));
+assert.equal(tabs.has(idleOne.id) || tabs.has(idleTwo.id), false);
+console.log("  PASS  close --all closes idle work spaces and leaves the ones in use");
+
+// A new login (another HOME): the old AI tabs' records and stop records go.
+await target.setStoppedByPerson("old", "closed");
+await target.forgetOldConnection();
+assert.equal(await target.stoppedByPerson("old"), null);
+assert.equal(await target.ownerOf(working.id), null, "no AI tab of the old connection is offered to the new one");
+console.log("  PASS  a new login forgets the old connection's AI tabs and stops");
+
+// A tab whose opener is an AI tab is not the engine's until target.ts adopts it (the AI's input opened it).
+const seenFrames = [];
+pipe.installPipe(frame => seenFrames.push(frame), () => {}, () => null);
+await pipe.openPipe("c9", "opener");
+const [openerTab] = await target.listDccbTabs("opener");
+const childId = Math.max(...tabs.keys()) + 1;
+tabs.set(childId, { id: childId, windowId: 1, active: true, openerTabId: openerTab.id, url: "https://person.test/watch" });
+await chrome.tabs.onCreated.emit({ ...tabs.get(childId) });
+await pipe.handlePipeCommand({ type: "pipe_command", channel: "c9", id: 30, method: "chrome.debugger.attach", params: [{ tabId: childId }] });
+assert.match(seenFrames.at(-1)?.error ?? "", /not in this AI work space/, "an opener alone does not let the engine attach");
+console.log("  PASS  a child tab is not the engine's on its opener alone");

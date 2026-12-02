@@ -1,14 +1,17 @@
 /**
- * DCCB Browser Bridge — the AI's tabs (6.1.0).
+ * DCCB Browser Bridge — the AI's tabs (6.2.0).
  *
  * The AI works in ordinary tabs it opened itself: background tabs at the end of a normal window,
  * never brought forward and, unless the HOME opts in, never grouped. Which tab belongs to which
  * work space is kept for this browser session; a tab nobody opened for the AI is the person's and
  * is never offered to an engine. The person brings an AI tab forward only from the popup's card.
  *
- * Nothing disappears on its own (owner 11-08): an AI tab closes only when the AI says it is done,
- * and not even then once the person has looked at it — then it is theirs. AI tabs are muted until
- * the person looks at them (a video the AI opens must not play out of a tab nobody sees).
+ * A tab the AI opened stays the AI's until the AI says it is done (`close`), and then it closes,
+ * whether or not the person looked at it (owner 12-02; 6.0.0-6.1.0 kept looked-at tabs, which
+ * left blank tabs behind). Nothing closes on a timer. A tab opened from an AI tab is the AI's only
+ * when the AI's own input opened it (`AI_INPUT_OPENS_MS`); one the person opens from an AI page is
+ * theirs. AI tabs are muted until the person looks at them (a video the AI opens must not play out
+ * of a tab nobody sees).
  */
 import { connectionKey, snapshot } from "./v8-auth";
 
@@ -52,12 +55,6 @@ export async function ownerOf(tabId: number): Promise<string | null> {
   return (await loadOwners())[tabId] ?? null;
 }
 
-/** The person took this AI tab: it is theirs from now on. */
-export async function releaseTab(tabId: number): Promise<void> {
-  await setOwner(tabId, null);
-  await setSeen(tabId, false);
-}
-
 /**
  * Work spaces the person stopped: they closed its last AI tab, or pressed Cancel on Chrome's
  * debugging bar. The AI may not open or attach to a tab again until it has asked (owner 11-08);
@@ -83,12 +80,27 @@ export async function stoppedByPerson(workspace: unknown): Promise<PersonStop | 
 export async function closedByPerson(workspace: unknown): Promise<boolean> {
   return await stoppedByPerson(workspace) === "closed";
 }
-export async function setStoppedByPerson(workspace: unknown, stop: PersonStop | null): Promise<void> {
-  const current = await personStops();
+/**
+ * One queue for every change of the stop records: two work spaces stopped at once (Cancel on the
+ * debugging bar detaches every engine together) would otherwise each read the same record and write
+ * back only their own change, and one stop would be lost.
+ */
+let stopQueue: Promise<void> = Promise.resolve();
+function changeStops(change: (current: Record<string, PersonStop>) => boolean): Promise<void> {
+  const task = stopQueue.then(async () => {
+    const current = await personStops();
+    if (change(current)) await chrome.storage.session.set({ [PERSON_STOP_KEY]: current });
+  });
+  stopQueue = task.catch(() => {});
+  return task;
+}
+export function setStoppedByPerson(workspace: unknown, stop: PersonStop | null): Promise<void> {
   const name = normalizeWorkspace(workspace);
-  if ((current[name] ?? null) === stop) return;
-  if (stop === null) delete current[name]; else current[name] = stop;
-  await chrome.storage.session.set({ [PERSON_STOP_KEY]: current });
+  return changeStops(current => {
+    if ((current[name] ?? null) === stop) return false;
+    if (stop === null) delete current[name]; else current[name] = stop;
+    return true;
+  });
 }
 async function noticeRemoval(tabId: number): Promise<void> {
   const workspace = await ownerOf(tabId);
@@ -101,41 +113,62 @@ async function noticeRemoval(tabId: number): Promise<void> {
   }
 }
 
-/** AI tabs the person has looked at (kept for this browser session). */
-const SEEN_KEY = "v8SeenAiTabs";
-let seen: Set<number> | null = null;
-async function loadSeen(): Promise<Set<number>> {
-  seen ??= new Set(((await chrome.storage.session.get(SEEN_KEY))[SEEN_KEY] as number[] | undefined) ?? []);
-  return seen;
-}
-async function setSeen(tabId: number, value: boolean): Promise<void> {
-  const current = await loadSeen();
-  if (current.has(tabId) === value) return;
-  if (value) current.add(tabId); else current.delete(tabId);
-  await chrome.storage.session.set({ [SEEN_KEY]: [...current] });
-}
-/** Has the person looked at this AI tab? */
-export async function wasSeen(tabId: number): Promise<boolean> {
-  return (await loadSeen()).has(tabId);
-}
-
-/**
- * A tab counts as looked at when it stays in front for a moment: Chrome brings a page an AI tab
- * opens (target=_blank) forward for an instant before the adopter puts it back, which is not the
- * person looking. Looking also turns its sound on.
- */
-const SEEN_AFTER_MS = 1_500;
-export function installSeenWatch(): void {
-  // Also: an AI tab closing leaves its work space, and the person closing the last one is noticed.
+/** Looking at an AI tab for a moment turns its sound on (a blink while the adopter restores the selection does not). */
+const LOOK_AFTER_MS = 1_500;
+/** 6.0.0-6.1.0 kept the AI tabs the person had looked at under this key; 6.2.0 does not keep them. */
+const RETIRED_SEEN_KEY = "v8SeenAiTabs";
+export function installTabWatch(): void {
+  void Promise.resolve().then(() => chrome.storage.session.remove(RETIRED_SEEN_KEY)).catch(() => undefined);
   chrome.tabs.onActivated.addListener(({ tabId }) => {
     setTimeout(() => void (async () => {
       const tab = await chrome.tabs.get(tabId).catch(() => undefined);
       if (!tab?.active || await ownerOf(tabId) === null) return;
-      await setSeen(tabId, true);
       if (tab.mutedInfo?.muted) await chrome.tabs.update(tabId, { muted: false }).catch(() => undefined);
-    })(), SEEN_AFTER_MS);
+    })(), LOOK_AFTER_MS);
   });
-  chrome.tabs.onRemoved.addListener(tabId => void setSeen(tabId, false).then(() => noticeRemoval(tabId)));
+  // An AI tab closing leaves its work space, and the person closing the last one is noticed.
+  chrome.tabs.onRemoved.addListener(tabId => void noticeRemoval(tabId));
+}
+
+/**
+ * Tabs the AI's input reached last (Input.* through the pipe), with when. A page opens a new tab
+ * (target=_blank, window.open) only on a user gesture, so a child of an AI tab is the AI's when the
+ * AI's own click or key reached that tab just before; otherwise the person opened it from the page.
+ */
+export const AI_INPUT_OPENS_MS = 5_000;
+const lastAiInput = new Map<number, number>();
+export function noteAiInput(tabId: number): void {
+  lastAiInput.set(tabId, Date.now());
+}
+function aiInputJustReached(tabId: number): boolean {
+  const at = lastAiInput.get(tabId);
+  return at !== undefined && Date.now() - at <= AI_INPUT_OPENS_MS;
+}
+/** Told of a child tab the AI's page opened, once it is the work space's (the pipe announces it to that work space's engines). */
+let adoptedListener: (tab: chrome.tabs.Tab, workspace: string) => void = () => {};
+export function onAdopted(listener: (tab: chrome.tabs.Tab, workspace: string) => void): void {
+  adoptedListener = listener;
+}
+
+/**
+ * A new login replaced the connection (another HOME, or the same one again): the AI tabs and stop
+ * records belong to the old connection. Its tabs close (as switching off closes them) and the
+ * records go, so the new HOME starts with nothing of the old one's.
+ */
+export async function forgetOldConnection(): Promise<void> {
+  // The caller closed the old connection's tabs first; a tab that could not be closed is the person's now.
+  const task = ownerQueue.then(async () => {
+    owners = {};
+    await chrome.storage.session.set({ [OWNERS_KEY]: owners });
+  });
+  ownerQueue = task.catch(() => {});
+  await task;
+  await changeStops(current => {
+    if (!Object.keys(current).length) return false;
+    for (const name of Object.keys(current)) delete current[name];
+    return true;
+  });
+  currentTargets.clear();
 }
 
 /** Mute a new AI tab: nobody is looking at it. */
@@ -477,6 +510,12 @@ async function handleCreatedNavigationTarget(details: chrome.webNavigation.WebNa
       });
       return;
     }
+    if (!aiInputJustReached(details.sourceTabId)) {
+      // The AI's input did not just reach the page: the person opened this from the AI's page (a
+      // middle click, a link they followed). It is theirs; the AI never sees it.
+      log("left a tab the person opened from an AI page as theirs", { tabId, sourceTabId: details.sourceTabId, workspace });
+      return;
+    }
 
     if (retired(generation)) { await removeAiTabs([tabId]).catch(() => undefined); return; }
     const [child, source] = await Promise.all([
@@ -512,6 +551,7 @@ async function handleCreatedNavigationTarget(details: chrome.webNavigation.WebNa
     }
     await setOwner(tabId, workspace);
     if (retired(generation)) { await removeAiTabs([tabId]).catch(() => undefined); return; }
+    adoptedListener(child, workspace);
     if (aiTabGroupingEnabled) await addToAiTabGroup(tabId);
     await muteAiTab(tabId);
     await restoreChildSelection(tabId, details.sourceTabId, source.windowId, restoreCandidate, activationMark);

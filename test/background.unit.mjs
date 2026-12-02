@@ -102,6 +102,7 @@ session.set("v8TabWorkspaces", { 5: "default" }); // tab 5 is the AI's, once it 
 globalThis.defineBackground = (main) => main;
 const { default: main } = await import("../entrypoints/background.ts");
 const { register } = await import("../entrypoints/lib/registry.ts");
+const { noteAiInput } = await import("../entrypoints/lib/target.ts");
 const realLog = console.log;
 console.log = (...args) => { if (typeof args[0] === "string" && args[0].startsWith("[bb")) return; realLog(...args); };
 main();
@@ -241,7 +242,8 @@ await flush();
 const off = popup({ type: "setEnabled", enabled: false });
 await flush();
 check("no tab is closed while work that may open one is still running", tabCalls.removed.length === 0);
-// A child page opened by the AI's tab is confirmed while the shutdown is under way.
+// A child page the AI's click opened from its tab is confirmed while the shutdown is under way.
+noteAiInput(5);
 onNavigationTarget({ tabId: 6, sourceTabId: 5, sourceFrameId: 0, url: "https://child.example/", timeStamp: 1 });
 await flush();
 finishTool("done");

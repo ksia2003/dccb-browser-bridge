@@ -206,7 +206,8 @@ const {
   migrateFromTabGroups,
   setAiTabGroupingEnabled,
   setTargetTab,
-  installSeenWatch,
+  installTabWatch,
+  noteAiInput,
 } = await import("../entrypoints/lib/target.ts");
 
 let passed = 0;
@@ -225,7 +226,7 @@ function check(name, condition, detail = "") {
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 installNewTabAdopter();
-installSeenWatch();
+installTabWatch();
 await tick();
 
 check(
@@ -244,6 +245,18 @@ check(
     && moves.length === 0 && updates.length === 0 && windowUpdates.length === 0,
   JSON.stringify({ popup: tabsById.get(30), moves, updates }),
 );
+// The person opens a link from the AI's page (no AI input reached it just before): theirs, untouched.
+tabsById.set(35, { id: 35, groupId: -1, windowId: 1, active: true, openerTabId: 10, url: "https://video.test/", title: "Person's video" });
+await onCreated.emit({ ...tabsById.get(35) });
+await onCreatedNavigationTarget.emit({ tabId: 35, sourceTabId: 10, sourceFrameId: 0, url: "https://video.test/", timeStamp: Date.now() });
+await tick();
+check(
+  "a tab the person opens from an AI page stays theirs, in front",
+  await ownerOf(35) === null && tabsById.get(35)?.active === true,
+  JSON.stringify({ tab: tabsById.get(35) }),
+);
+tabsById.delete(35);
+noteAiInput(10); // the AI's click reaches its tab, which then opens a page
 await onCreatedNavigationTarget.emit({ tabId: 30, sourceTabId: 10, sourceFrameId: 0, url: "https://popup.test/", timeStamp: Date.now() });
 await tick();
 check(
@@ -262,6 +275,7 @@ tabsById.set(60, { id: 60, groupId: -1, windowId: 1, active: true, url: "https:/
 tabsById.get(50).active = false;
 await onCreated.emit({ ...tabsById.get(60) });
 await onActivated.emit({ tabId: 60, windowId: 1 });
+noteAiInput(10);
 await onCreatedNavigationTarget.emit({ tabId: 50, sourceTabId: 10, sourceFrameId: 0, url: "https://child.test/", timeStamp: Date.now() });
 await tick();
 check(
@@ -283,6 +297,7 @@ await onFocusChanged.emit(4);
 tabsById.set(70, { id: 70, groupId: -1, windowId: 4, active: true, openerTabId: 20, url: "https://ai-popup.test/", title: "AI popup" });
 await onCreated.emit({ ...tabsById.get(70) });
 await onActivated.emit({ tabId: 70, windowId: 4 });
+noteAiInput(10);
 await onCreatedNavigationTarget.emit({ tabId: 70, sourceTabId: 10, sourceFrameId: 0, url: "https://ai-popup.test/", timeStamp: Date.now() });
 await tick();
 check(
@@ -335,6 +350,7 @@ check(
 );
 tabsById.set(95, { id: 95, groupId: -1, windowId: 1, active: true, openerTabId: groupedResearch.id, url: "https://research-child.test/", title: "AI child" });
 await onCreated.emit({ ...tabsById.get(95) });
+noteAiInput(groupedResearch.id);
 await onCreatedNavigationTarget.emit({ tabId: 95, sourceTabId: groupedResearch.id, sourceFrameId: 0, url: "https://research-child.test/", timeStamp: Date.now() });
 await tick();
 check(
