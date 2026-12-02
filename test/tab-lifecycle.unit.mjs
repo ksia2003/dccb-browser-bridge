@@ -150,3 +150,14 @@ await chrome.tabs.onCreated.emit({ ...tabs.get(childId) });
 await pipe.handlePipeCommand({ type: "pipe_command", channel: "c9", id: 30, method: "chrome.debugger.attach", params: [{ tabId: childId }] });
 assert.match(seenFrames.at(-1)?.error ?? "", /not in this AI work space/, "an opener alone does not let the engine attach");
 console.log("  PASS  a child tab is not the engine's on its opener alone");
+
+// The tabs tool lists a work space's AI tabs and opens none (pc-browser tab list asks it first).
+await import("../entrypoints/lib/tools/tabs.ts");
+const { dispatch } = await import("../entrypoints/lib/registry.ts");
+const before = tabs.size;
+const empty = await dispatch({ type: "tool_request", id: "t1", tool: "tabs", args: { workspace: "nothing-here" } });
+assert.deepEqual(empty.result, { tabs: [] }, JSON.stringify(empty));
+assert.equal(tabs.size, before, "listing opened no tab");
+const listed = await dispatch({ type: "tool_request", id: "t2", tool: "tabs", args: { workspace: "opener" } });
+assert.deepEqual(listed.result.tabs.map(tab => tab.id), [openerTab.id]);
+console.log("  PASS  the tabs tool lists a work space's AI tabs without opening one");
