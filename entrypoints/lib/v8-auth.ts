@@ -61,11 +61,6 @@ export interface AuthHooks {
   closeSocket(): void;
   /** Tell the relay the new device name over the open socket (no-op when none is open). */
   announceName?(name: string): void;
-  /**
-   * A new code was redeemed: the old connection's work ends and its AI tabs close, so a HOME this
-   * Chrome is now connected to never gets the previous one's tabs (6.2.0). Closes the socket.
-   */
-  newLogin?(): Promise<void>;
   onChange(snapshot: AuthSnapshot): void;
 }
 
@@ -408,7 +403,7 @@ async function runSetup(address: string, setupCode: string, replace: boolean, si
     } finally { setupCommitting = false; }
   });
   if (!committed) return;
-  if (hooks?.newLogin) await hooks.newLogin(); else hooks?.closeSocket();
+  hooks?.closeSocket();
   scheduleRefresh();
   setState("connecting");
   hooks?.openSocket();

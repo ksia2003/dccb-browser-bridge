@@ -6,9 +6,8 @@
   - `target.unit.test.mjs`: the AI's tabs — ownership, background tabs with no group, adopting tabs
     a controlled page opens on the AI's input (one the person opens stays theirs), the popup card's tab, leaving 1.2.x's tab group behind
   - `tab-lifecycle.unit.mjs`: nothing closes on a timer; `close` closes every AI tab of the work
-    space; `close --all` leaves work spaces in use; stops kept when recorded together; a new login
-    forgets the old connection; AI tabs are muted until looked at; the debugger lets go when the
-    engine leaves
+    space; a child is not the engine's on its opener alone; AI tabs are muted until looked at; the
+    debugger lets go when the engine leaves
   - `pairing.unit.mjs`: the address and the code from one paste
   - `duplicate-browsers.integration.mjs`: an old unpacked copy next to the Web Store copy
   - `cdp-lifecycle.unit.mjs`: attach with focus emulation, detach clean-up

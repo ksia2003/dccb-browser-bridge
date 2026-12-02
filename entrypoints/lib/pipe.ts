@@ -32,7 +32,7 @@
 //     leaves Page.captureScreenshot unanswered, so each click cost 3 × 2 s (owner PC 11-07).
 
 import * as cdp from "./cdp";
-import { createControlledTab, forgetAiInput, isControlledTab, listAiTabs, listDccbTabs, noteAiInput, normalizeWorkspace, onAdopted, pendingAdoptions, removeAiTabs, setStoppedByPerson, stoppedByPerson } from "./target";
+import { createControlledTab, isControlledTab, listDccbTabs, noteAiInput, normalizeWorkspace, onAdopted, removeAiTabs, setStoppedByPerson, stoppedByPerson } from "./target";
 import type { PipeCommand, PipeEvent, PipeResponse } from "../../shared/protocol";
 
 type Send = (frame: PipeResponse | PipeEvent) => void;
@@ -76,33 +76,13 @@ async function refuseIfStopped(workspace: string): Promise<void> {
   if (stop) throw new Error(PERSON_STOP_MESSAGES[stop]);
 }
 
-/** A child tab being adopted when the AI says it is done is waited for this long, so it closes with the rest. */
-const ADOPTION_SETTLE_MS = 2_000;
 export async function closeWorkspaceTabs(workspaceValue: unknown): Promise<number[]> {
   const workspace = normalizeWorkspace(workspaceValue);
-  await Promise.race([Promise.allSettled(pendingAdoptions()), new Promise(resolve => setTimeout(resolve, ADOPTION_SETTLE_MS))]);
   const closed = await letGo(await listDccbTabs(workspace));
   // The AI finished; whatever the person stopped before, the next task may start again.
   await setStoppedByPerson(workspace, null);
   onChange();
   return closed;
-}
-
-/**
- * `pc-browser close --all`: close the AI tabs of every work space no engine is using now. A work space
- * an engine is attached to is another task's (or this one's, still open): it is left and named.
- */
-export async function closeIdleWorkspaces(): Promise<{ closed: number[]; busy: string[] }> {
-  const busy = new Set([...channels.values()].map(entry => entry.workspace));
-  const idle = new Set<string>();
-  for (const { workspace } of await listAiTabs()) if (!busy.has(workspace)) idle.add(workspace);
-  const closed: number[] = [];
-  for (const workspace of idle) {
-    // An engine may have opened the work space while earlier ones were closing: it is in use now.
-    if ([...channels.values()].some(entry => entry.workspace === workspace)) { busy.add(workspace); continue; }
-    closed.push(...await closeWorkspaceTabs(workspace));
-  }
-  return { closed, busy: [...busy].sort() };
 }
 
 
@@ -330,9 +310,8 @@ async function run(channelId: string, entry: Channel, method: string, params: un
       const cdpParams = (params[2] ?? {}) as Record<string, unknown>;
       if (cdpMethod.startsWith("Input.")) {
         // Marked before it is sent: a page opens the new tab while Chrome is still answering the input.
-        const mark = noteAiInput(tabId);
-        try { return await cdp.sendInput(tabId, cdpMethod, cdpParams, { sessionId: target.sessionId, draw: drawFrame }) ?? {}; }
-        catch (error) { forgetAiInput(tabId, mark); throw error; }   // Chrome refused it: it reached no page
+        noteAiInput(tabId);
+        return await cdp.sendInput(tabId, cdpMethod, cdpParams, { sessionId: target.sessionId, draw: drawFrame }) ?? {};
       }
       if (cdpMethod === "Page.startScreencast" && !target.sessionId) entry.screencasts.add(tabId);
       if (cdpMethod === "Page.stopScreencast" && !target.sessionId) entry.screencasts.delete(tabId);

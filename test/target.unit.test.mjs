@@ -208,7 +208,6 @@ const {
   setTargetTab,
   installTabWatch,
   noteAiInput,
-  forgetAiInput,
 } = await import("../entrypoints/lib/target.ts");
 
 let passed = 0;
@@ -257,14 +256,6 @@ check(
   JSON.stringify({ tab: tabsById.get(35) }),
 );
 tabsById.delete(35);
-// An input Chrome refused reached no page: a tab the person opens right after is still theirs.
-forgetAiInput(10, noteAiInput(10));
-tabsById.set(36, { id: 36, groupId: -1, windowId: 1, active: true, openerTabId: 10, url: "https://video.test/2", title: "Person's other video" });
-await onCreated.emit({ ...tabsById.get(36) });
-await onCreatedNavigationTarget.emit({ tabId: 36, sourceTabId: 10, sourceFrameId: 0, url: "https://video.test/2", timeStamp: Date.now() });
-await tick();
-check("after a refused AI input, a tab the person opens stays theirs", await ownerOf(36) === null);
-tabsById.delete(36);
 noteAiInput(10); // the AI's click reaches its tab, which then opens a page
 await onCreatedNavigationTarget.emit({ tabId: 30, sourceTabId: 10, sourceFrameId: 0, url: "https://popup.test/", timeStamp: Date.now() });
 await tick();

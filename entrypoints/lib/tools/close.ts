@@ -1,18 +1,13 @@
 /**
- * Tool: close — the AI is done with a work space (`pc-browser close`, 6.0.0), or with every idle one
- * (`pc-browser close --all`, 6.2.0).
+ * Tool: close — the AI is done with a work space (`pc-browser close`, 6.0.0).
  *
  * args:
  *   workspace  the work space (default "default")
- *   all        true: every work space no engine is using now, instead of `workspace`
  *
- * The AI's tabs of that work space close, all of them (6.2.0). Returns { closed: [tab ids] }, and
- * with `all` also { busy: [work spaces an engine is using, left open] }. An extension older than
- * 6.2.0 ignores `all` and closes "default": pc-browser asks for the version first.
+ * Every tab the AI opened for it closes now, looked at or not (6.2.0).
+ * Returns { closed: [tab ids] }.
  */
 import { register, type ToolArgs } from "../registry";
-import { closeIdleWorkspaces, closeWorkspaceTabs } from "../pipe";
+import { closeWorkspaceTabs } from "../pipe";
 
-register("close", async (args: ToolArgs) => args.all === true
-  ? await closeIdleWorkspaces()
-  : { closed: await closeWorkspaceTabs(args.workspace) });
+register("close", async (args: ToolArgs) => ({ closed: await closeWorkspaceTabs(args.workspace) }));

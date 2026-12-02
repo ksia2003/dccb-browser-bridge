@@ -4,5 +4,4 @@
  */
 import "./fetch";
 import "./close";
-import "./tabs";
 import "./extension";

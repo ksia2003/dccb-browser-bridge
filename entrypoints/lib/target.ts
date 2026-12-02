@@ -80,27 +80,12 @@ export async function stoppedByPerson(workspace: unknown): Promise<PersonStop | 
 export async function closedByPerson(workspace: unknown): Promise<boolean> {
   return await stoppedByPerson(workspace) === "closed";
 }
-/**
- * One queue for every change of the stop records: two work spaces stopped at once (Cancel on the
- * debugging bar detaches every engine together) would otherwise each read the same record and write
- * back only their own change, and one stop would be lost.
- */
-let stopQueue: Promise<void> = Promise.resolve();
-function changeStops(change: (current: Record<string, PersonStop>) => boolean): Promise<void> {
-  const task = stopQueue.then(async () => {
-    const current = await personStops();
-    if (change(current)) await chrome.storage.session.set({ [PERSON_STOP_KEY]: current });
-  });
-  stopQueue = task.catch(() => {});
-  return task;
-}
-export function setStoppedByPerson(workspace: unknown, stop: PersonStop | null): Promise<void> {
+export async function setStoppedByPerson(workspace: unknown, stop: PersonStop | null): Promise<void> {
+  const current = await personStops();
   const name = normalizeWorkspace(workspace);
-  return changeStops(current => {
-    if ((current[name] ?? null) === stop) return false;
-    if (stop === null) delete current[name]; else current[name] = stop;
-    return true;
-  });
+  if ((current[name] ?? null) === stop) return;
+  if (stop === null) delete current[name]; else current[name] = stop;
+  await chrome.storage.session.set({ [PERSON_STOP_KEY]: current });
 }
 async function noticeRemoval(tabId: number): Promise<void> {
   const workspace = await ownerOf(tabId);
@@ -137,14 +122,8 @@ export function installTabWatch(): void {
  */
 export const AI_INPUT_OPENS_MS = 5_000;
 const lastAiInput = new Map<number, number>();
-export function noteAiInput(tabId: number): number {
-  const at = Date.now();
-  lastAiInput.set(tabId, at);
-  return at;
-}
-/** The input marked at `mark` was refused by Chrome: it opened nothing (a later input's mark stays). */
-export function forgetAiInput(tabId: number, mark: number): void {
-  if (lastAiInput.get(tabId) === mark) lastAiInput.delete(tabId);
+export function noteAiInput(tabId: number): void {
+  lastAiInput.set(tabId, Date.now());
 }
 function aiInputJustReached(tabId: number): boolean {
   const at = lastAiInput.get(tabId);
@@ -154,27 +133,6 @@ function aiInputJustReached(tabId: number): boolean {
 let adoptedListener: (tab: chrome.tabs.Tab, workspace: string) => void = () => {};
 export function onAdopted(listener: (tab: chrome.tabs.Tab, workspace: string) => void): void {
   adoptedListener = listener;
-}
-
-/**
- * A new login replaced the connection (another HOME, or the same one again): the AI tabs and stop
- * records belong to the old connection. Its tabs close (as switching off closes them) and the
- * records go, so the new HOME starts with nothing of the old one's.
- */
-export async function forgetOldConnection(): Promise<void> {
-  // The caller closed the old connection's tabs first; a tab that could not be closed is the person's now.
-  const task = ownerQueue.then(async () => {
-    owners = {};
-    await chrome.storage.session.set({ [OWNERS_KEY]: owners });
-  });
-  ownerQueue = task.catch(() => {});
-  await task;
-  await changeStops(current => {
-    if (!Object.keys(current).length) return false;
-    for (const name of Object.keys(current)) delete current[name];
-    return true;
-  });
-  currentTargets.clear();
 }
 
 /** Mute a new AI tab: nobody is looking at it. */

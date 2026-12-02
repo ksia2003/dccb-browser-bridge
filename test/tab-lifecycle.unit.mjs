@@ -1,8 +1,8 @@
 /**
  * lib/pipe.ts + lib/target.ts: nothing disappears on a timer (6.0.0, owner 11-08). An engine that
  * leaves keeps its tabs (and lets go of the debugger, so Chrome's debugging bar goes away); `close`
- * closes every tab the AI opened for the work space, looked at or not (6.2.0, owner 12-02); `close
- * --all` closes the work spaces no engine is using. AI tabs are muted until the person looks at them.
+ * closes every tab the AI opened for the work space, looked at or not (6.2.0, owner 12-02). AI tabs
+ * are muted until the person looks at them.
  */
 import assert from "node:assert/strict";
 
@@ -112,33 +112,6 @@ await pipe.closeWorkspaceTabs("cancel");
 assert.equal(await target.stoppedByPerson("cancel"), null, "close lifts it");
 console.log("  PASS  Cancel on the debugging bar stops the work space until the AI finishes with close");
 
-// Two work spaces stopped at once (Cancel detaches every engine together): both stay stopped.
-await Promise.all([target.setStoppedByPerson("a1", "cancelled"), target.setStoppedByPerson("a2", "cancelled")]);
-assert.equal(await target.stoppedByPerson("a1"), "cancelled");
-assert.equal(await target.stoppedByPerson("a2"), "cancelled", "neither stop is lost");
-await Promise.all([target.setStoppedByPerson("a1", null), target.setStoppedByPerson("a2", null)]);
-console.log("  PASS  stops recorded at the same moment are all kept");
-
-// close --all: every work space no engine is using closes; one an engine is attached to is left and named.
-pipe.installPipe(() => {}, () => {}, () => null);
-await pipe.openPipe("busy", "working");
-const [working] = await target.listDccbTabs("working");
-const idleOne = await target.createControlledTab("https://left.test/", "idle1");
-const idleTwo = await target.createControlledTab("https://left.test/", "idle2");
-const all = await pipe.closeIdleWorkspaces();
-assert.ok(all.closed.includes(idleOne.id) && all.closed.includes(idleTwo.id), JSON.stringify(all));
-assert.ok(!all.closed.includes(working.id) && tabs.has(working.id), "the work space an engine is using stays");
-assert.ok(all.busy.includes("working"));
-assert.equal(tabs.has(idleOne.id) || tabs.has(idleTwo.id), false);
-console.log("  PASS  close --all closes idle work spaces and leaves the ones in use");
-
-// A new login (another HOME): the old AI tabs' records and stop records go.
-await target.setStoppedByPerson("old", "closed");
-await target.forgetOldConnection();
-assert.equal(await target.stoppedByPerson("old"), null);
-assert.equal(await target.ownerOf(working.id), null, "no AI tab of the old connection is offered to the new one");
-console.log("  PASS  a new login forgets the old connection's AI tabs and stops");
-
 // A tab whose opener is an AI tab is not the engine's until target.ts adopts it (the AI's input opened it).
 const seenFrames = [];
 pipe.installPipe(frame => seenFrames.push(frame), () => {}, () => null);
@@ -151,13 +124,3 @@ await pipe.handlePipeCommand({ type: "pipe_command", channel: "c9", id: 30, meth
 assert.match(seenFrames.at(-1)?.error ?? "", /not in this AI work space/, "an opener alone does not let the engine attach");
 console.log("  PASS  a child tab is not the engine's on its opener alone");
 
-// The tabs tool lists a work space's AI tabs and opens none (pc-browser tab list asks it first).
-await import("../entrypoints/lib/tools/tabs.ts");
-const { dispatch } = await import("../entrypoints/lib/registry.ts");
-const before = tabs.size;
-const empty = await dispatch({ type: "tool_request", id: "t1", tool: "tabs", args: { workspace: "nothing-here" } });
-assert.deepEqual(empty.result, { tabs: [] }, JSON.stringify(empty));
-assert.equal(tabs.size, before, "listing opened no tab");
-const listed = await dispatch({ type: "tool_request", id: "t2", tool: "tabs", args: { workspace: "opener" } });
-assert.deepEqual(listed.result.tabs.map(tab => tab.id), [openerTab.id]);
-console.log("  PASS  the tabs tool lists a work space's AI tabs without opening one");
