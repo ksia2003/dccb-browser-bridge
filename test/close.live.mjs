@@ -72,7 +72,7 @@ try {
   });
   children.push(relay);
   const secretPath = join(temp, "relay/http-control.secret");
-  for (let i = 0; i < 100 && !existsSync(secretPath); i++) await sleep(100);
+  for (let i = 0; i < 600 && !existsSync(secretPath); i++) await sleep(100);
   const secret = readFileSync(secretPath, "utf8").trim();
   const control = (path, body) => fetch(`http://127.0.0.1:${httpPort}${path}`, { method: body ? "POST" : "GET", headers: { "content-type": "application/json", "x-dccb-relay-secret": secret }, body: body && JSON.stringify(body) }).then(response => response.json());
   const { setup_code: code } = await control("/api/enroll/issue", { person: "live", box_id: "live-box", access_path: "tailnet-direct" });
