@@ -25,7 +25,6 @@ DCCB Browser Bridge는 **사용자가 직접 운영하는 DCCB 서버(HOME)** �
 - 사용자의 서버로 간 정보는 그 서버를 운영하는 사용자(또는 그 서버 관리자)가 관리합니다. 이 확장의 개발자는 그 서버에 접근하지 않습니다.
 
 ### 사용자가 할 수 있는 것
-- 크롬의 디버깅 표시줄에서 "취소"를 누르면 AI 작업이 바로 멈춥니다.
 - 팝업의 "AI가 이 Chrome 쓰기" 스위치를 끄면 서버와의 연결이 끊기고 AI 탭이 닫힙니다.
 - 크롬 확장 관리 화면(chrome://extensions)에서 언제든 확장을 끄거나 지울 수 있습니다.
 
@@ -55,7 +54,6 @@ DCCB Browser Bridge lets the AI on **a DCCB server (HOME) that you run yourself*
 - Data sent to your server is managed by you (or whoever runs that server). The extension's developer has no access to it.
 
 ### Your controls
-- Press "Cancel" on Chrome's debugging bar to stop AI work immediately.
 - Turn the popup's "AI가 이 Chrome 쓰기" switch off to disconnect from the server and close the AI's tabs.
 - Turn the extension off or remove it at any time in Chrome's extensions page (chrome://extensions).
 

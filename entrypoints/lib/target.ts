@@ -1,17 +1,10 @@
 /**
  * DCCB Browser Bridge — the AI's tabs (6.2.0).
  *
- * The AI works in ordinary tabs it opened itself: background tabs at the end of a normal window,
- * never brought forward and, unless the HOME opts in, never grouped. Which tab belongs to which
- * work space is kept for this browser session; a tab nobody opened for the AI is the person's and
- * is never offered to an engine. The person brings an AI tab forward only from the popup's card.
- *
- * A tab the AI opened stays the AI's until the AI says it is done (`close`), and then it closes,
- * whether or not the person looked at it (owner 12-02; 6.0.0-6.1.0 kept looked-at tabs, which
- * left blank tabs behind). Nothing closes on a timer. A tab opened from an AI tab is the AI's only
- * when the AI's own input opened it (`AI_INPUT_OPENS_MS`); one the person opens from an AI page is
- * theirs. AI tabs are muted until the person looks at them (a video the AI opens must not play out
- * of a tab nobody sees).
+ * The AI works in tabs it opened itself (background tabs at the end of a normal window, grouped only
+ * when the HOME opts in) and in the pages those tabs open. Which tab belongs to which work space is
+ * kept for this browser session; the engine is offered only those tabs. When the AI says it is done
+ * (`close`), they all close.
  */
 import { connectionKey, snapshot } from "./v8-auth";
 
@@ -55,89 +48,16 @@ export async function ownerOf(tabId: number): Promise<string | null> {
   return (await loadOwners())[tabId] ?? null;
 }
 
-/**
- * Work spaces the person stopped: they closed its last AI tab, or pressed Cancel on Chrome's
- * debugging bar. The AI may not open or attach to a tab again until it has asked (owner 11-08);
- * `close` (the AI finishing) clears it. Tabs the bridge closes itself are expected, not the person.
- */
-export type PersonStop = "closed" | "cancelled";
-const PERSON_STOP_KEY = "v8PersonStoppedWorkspaces";
-const expectedRemovals = new Set<number>();
-/** Close AI tabs on the AI's behalf (the engine's tab close, `close`): not the person closing them. */
+/** Close AI tabs on the AI's behalf (the engine's tab close, `close`). */
 export async function removeAiTabs(tabIds: number[]): Promise<void> {
-  for (const id of tabIds) expectedRemovals.add(id);
-  try { await chrome.tabs.remove(tabIds); }
-  finally { for (const id of tabIds) setTimeout(() => expectedRemovals.delete(id), 5_000); }
+  await chrome.tabs.remove(tabIds);
 }
-async function personStops(): Promise<Record<string, PersonStop>> {
-  return ((await chrome.storage.session.get(PERSON_STOP_KEY))[PERSON_STOP_KEY] as Record<string, PersonStop> | undefined) ?? {};
-}
-/** How the person stopped this work space (and the AI has not finished since), or null. */
-export async function stoppedByPerson(workspace: unknown): Promise<PersonStop | null> {
-  return (await personStops())[normalizeWorkspace(workspace)] ?? null;
-}
-/** Did the person close this work space's last AI tab (and the AI has not finished since)? */
-export async function closedByPerson(workspace: unknown): Promise<boolean> {
-  return await stoppedByPerson(workspace) === "closed";
-}
-export async function setStoppedByPerson(workspace: unknown, stop: PersonStop | null): Promise<void> {
-  const current = await personStops();
-  const name = normalizeWorkspace(workspace);
-  if ((current[name] ?? null) === stop) return;
-  if (stop === null) delete current[name]; else current[name] = stop;
-  await chrome.storage.session.set({ [PERSON_STOP_KEY]: current });
-}
-async function noticeRemoval(tabId: number): Promise<void> {
-  const workspace = await ownerOf(tabId);
-  if (workspace === null) return;
-  await setOwner(tabId, null);
-  if (expectedRemovals.delete(tabId)) return;
-  if ((await listDccbTabs(workspace)).length === 0) {
-    await setStoppedByPerson(workspace, "closed");
-    log("the person closed the work space's last AI tab", { workspace });
-  }
-}
-
-/** Looking at an AI tab for a moment turns its sound on (a blink while the adopter restores the selection does not). */
-const LOOK_AFTER_MS = 1_500;
-/** 6.0.0-6.1.0 kept the AI tabs the person had looked at under this key; 6.2.0 does not keep them. */
-const RETIRED_SEEN_KEY = "v8SeenAiTabs";
+/** 6.0.0-6.1.0 kept the AI tabs the person had looked at, and work spaces the person stopped, under these keys; 6.2.0 keeps neither. */
+const RETIRED_SESSION_KEYS = ["v8SeenAiTabs", "v8PersonStoppedWorkspaces"];
+/** A closed AI tab leaves its work space. */
 export function installTabWatch(): void {
-  void Promise.resolve().then(() => chrome.storage.session.remove(RETIRED_SEEN_KEY)).catch(() => undefined);
-  chrome.tabs.onActivated.addListener(({ tabId }) => {
-    setTimeout(() => void (async () => {
-      const tab = await chrome.tabs.get(tabId).catch(() => undefined);
-      if (!tab?.active || await ownerOf(tabId) === null) return;
-      if (tab.mutedInfo?.muted) await chrome.tabs.update(tabId, { muted: false }).catch(() => undefined);
-    })(), LOOK_AFTER_MS);
-  });
-  // An AI tab closing leaves its work space, and the person closing the last one is noticed.
-  chrome.tabs.onRemoved.addListener(tabId => void noticeRemoval(tabId));
-}
-
-/**
- * Tabs the AI's input reached last (Input.* through the pipe), with when. A page opens a new tab
- * (target=_blank, window.open) only on a user gesture, so a child of an AI tab is the AI's when the
- * AI's own click or key reached that tab just before; otherwise the person opened it from the page.
- */
-export const AI_INPUT_OPENS_MS = 5_000;
-const lastAiInput = new Map<number, number>();
-export function noteAiInput(tabId: number): void {
-  lastAiInput.set(tabId, Date.now());
-}
-function aiInputJustReached(tabId: number): boolean {
-  const at = lastAiInput.get(tabId);
-  return at !== undefined && Date.now() - at <= AI_INPUT_OPENS_MS;
-}
-/** Told of a child tab the AI's page opened, once it is the work space's (the pipe announces it to that work space's engines). */
-let adoptedListener: (tab: chrome.tabs.Tab, workspace: string) => void = () => {};
-export function onAdopted(listener: (tab: chrome.tabs.Tab, workspace: string) => void): void {
-  adoptedListener = listener;
-}
-
-/** Mute a new AI tab: nobody is looking at it. */
-async function muteAiTab(tabId: number): Promise<void> {
-  await chrome.tabs.update(tabId, { muted: true }).catch(error => log("mute failed", String(error)));
+  void Promise.resolve().then(() => chrome.storage.session.remove(RETIRED_SESSION_KEYS)).catch(() => undefined);
+  chrome.tabs.onRemoved.addListener(tabId => void ownerOf(tabId).then(workspace => { if (workspace !== null) return setOwner(tabId, null); }));
 }
 
 /** Every open tab the AI opened, with its work space. */
@@ -204,7 +124,6 @@ async function createClientTab(url: string | undefined, workspace: string): Prom
   }
   await setOwner(tab.id!, workspace);
   if (aiTabGroupingEnabled) await addToAiTabGroup(tab.id!);
-  await muteAiTab(tab.id!);
   setTargetTab(tab.id!, workspace);
   return tab;
 }
@@ -313,39 +232,10 @@ export function clearTargetTabIfMatches(tabId: number, workspace?: unknown): voi
 
 let newTabAdopterInstalled = false;
 
-interface CreatedTargetCandidate {
-  windowId: number;
-  previousActiveTabId?: number;
-  previousFocusedWindowId?: number;
-}
-
-interface CreatedWindowCandidate {
-  previousFocusedWindowId?: number;
-}
-
-// `tabs.onCreated` is only an inert observation. It captures state needed to
-// undo Chrome's initial popup selection if webNavigation later proves that the
-// controlled renderer created this target. No unconfirmed tab/window is moved,
-// grouped, deactivated, or refocused.
-const createdTargetCandidates = new Map<number, CreatedTargetCandidate>();
-const createdWindowCandidates = new Map<number, CreatedWindowCandidate>();
-const lastActiveTabByWindow = new Map<number, number>();
-const activeStateVersionByWindow = new Map<number, number>();
-let lastFocusedWindowId: number | undefined;
-let focusedStateVersion = 0;
-/** Tab activations Chrome reported, in order (trimmed from the front). */
-const activationHistory: { windowId: number; tabId: number }[] = [];
-let activationHistoryBase = 0;
-/** Window ids Chrome reported focus moving to, in order (trimmed from the front). */
-const focusHistory: number[] = [];
-let focusHistoryBase = 0;
-const handledNavigationTargets = new Set<number>();
-
 /**
- * Track the browser's prior selection without assigning ownership. Only
- * `webNavigation.onCreatedNavigationTarget` with a controlled source may cause
- * a tab to be adopted. This is independent of click/evaluate/form duration, so
- * delayed popups are classified by their actual source page.
+ * A page an AI tab opens (target=_blank, window.open) is an AI tab of the same work space, confirmed
+ * by webNavigation's sourceTabId, and closes with the others. Chrome places and focuses it as it does
+ * any new tab.
  */
 export function installNewTabAdopter(): void {
   if (newTabAdopterInstalled) return;
@@ -355,269 +245,26 @@ export function installNewTabAdopter(): void {
       if (currentTargetTabId === removed) setTargetTab(added, workspace);
     }
   });
-
-  void seedBrowserSelection();
-  chrome.tabs.onCreated.addListener((tab) => {
-    if (tab.id === undefined || tab.windowId === undefined) return;
-    const windowCandidate = createdWindowCandidates.get(tab.windowId);
-    createdTargetCandidates.set(tab.id, {
-      windowId: tab.windowId,
-      previousActiveTabId: lastActiveTabByWindow.get(tab.windowId),
-      previousFocusedWindowId: windowCandidate?.previousFocusedWindowId ?? lastFocusedWindowId,
-    });
-    log("observed tab creation; ownership pending source navigation", {
-      tabId: tab.id, windowId: tab.windowId, active: tab.active === true,
-      openerTabId: tab.openerTabId ?? null,
-    });
-  });
-  chrome.tabs.onActivated.addListener((info) => {
-    const previousActiveTabId = lastActiveTabByWindow.get(info.windowId);
-    const candidate = createdTargetCandidates.get(info.tabId);
-    if (candidate && previousActiveTabId !== undefined && previousActiveTabId !== info.tabId) {
-      candidate.previousActiveTabId = previousActiveTabId;
-    }
-    activeStateVersionByWindow.set(info.windowId, (activeStateVersionByWindow.get(info.windowId) ?? 0) + 1);
-    activationHistory.push({ windowId: info.windowId, tabId: info.tabId });
-    if (activationHistory.length > 200) {
-      activationHistory.splice(0, 100);
-      activationHistoryBase += 100;
-    }
-    lastActiveTabByWindow.set(info.windowId, info.tabId);
-    log("tab activation observed; no ownership action until source navigation", {
-      tabId: info.tabId, windowId: info.windowId, previousActiveTabId: previousActiveTabId ?? null,
-    });
-  });
-  chrome.tabs.onRemoved.addListener((tabId) => {
-    createdTargetCandidates.delete(tabId);
-    for (const [windowId, activeTabId] of lastActiveTabByWindow) {
-      if (activeTabId === tabId) lastActiveTabByWindow.delete(windowId);
-    }
-  });
-  chrome.windows.onCreated.addListener((window) => {
-    if (window.id === undefined) return;
-    createdWindowCandidates.set(window.id, { previousFocusedWindowId: lastFocusedWindowId });
-    log("observed window creation; focus unchanged until source navigation", {
-      windowId: window.id, focused: window.focused === true,
-      previousFocusedWindowId: lastFocusedWindowId ?? null,
-    });
-  });
-  chrome.windows.onFocusChanged.addListener((windowId) => {
-    const previousFocusedWindowId = lastFocusedWindowId;
-    if (windowId !== chrome.windows.WINDOW_ID_NONE) {
-      const candidate = createdWindowCandidates.get(windowId);
-      if (candidate && candidate.previousFocusedWindowId === undefined) {
-        candidate.previousFocusedWindowId = previousFocusedWindowId;
-      }
-      lastFocusedWindowId = windowId;
-    }
-    focusedStateVersion++;
-    focusHistory.push(windowId);
-    if (focusHistory.length > 200) {
-      focusHistory.splice(0, 100);
-      focusHistoryBase += 100;
-    }
-    log("window focus observed; focus unchanged until source navigation", {
-      windowId, previousFocusedWindowId: previousFocusedWindowId ?? null,
-    });
-  });
-  chrome.windows.onRemoved.addListener((windowId) => {
-    createdWindowCandidates.delete(windowId);
-    for (const [tabId, candidate] of createdTargetCandidates) {
-      if (candidate.windowId === windowId) createdTargetCandidates.delete(tabId);
-    }
-  });
   chrome.webNavigation.onCreatedNavigationTarget.addListener((details) => {
-    const work = handleCreatedNavigationTarget(details).catch((error) => {
-      log("controlled-target navigation handling failed:", error instanceof Error ? error.message : String(error));
+    const work = adopt(details.tabId, details.sourceTabId).catch((error) => {
+      log("adopting a page an AI tab opened failed:", error instanceof Error ? error.message : String(error));
     });
     adoptions.add(work);
     void work.finally(() => adoptions.delete(work));
   });
 }
 
-async function seedBrowserSelection(): Promise<void> {
-  const activeVersions = new Map(activeStateVersionByWindow);
-  const focusVersion = focusedStateVersion;
-  try {
-    const [tabs, windows] = await Promise.all([chrome.tabs.query({}), chrome.windows.getAll()]);
-    for (const tab of tabs) {
-      if (tab.active && tab.id !== undefined && tab.windowId !== undefined
-        && (activeVersions.get(tab.windowId) ?? 0) === 0
-        && (activeStateVersionByWindow.get(tab.windowId) ?? 0) === 0) {
-        lastActiveTabByWindow.set(tab.windowId, tab.id);
-      }
-    }
-    if (focusVersion === 0 && focusedStateVersion === 0) {
-      lastFocusedWindowId = windows.find((window) => window.focused)?.id;
-    }
-  } catch (error) {
-    log("initial selection snapshot unavailable:", error instanceof Error ? error.message : String(error));
-  }
-}
-
 /** Child tabs being adopted right now; switching off waits for them (and closes them, see `stopAiWork`). */
 const adoptions = new Set<Promise<unknown>>();
 export function pendingAdoptions(): Promise<unknown>[] { return [...adoptions]; }
 
-async function handleCreatedNavigationTarget(details: chrome.webNavigation.WebNavigationSourceCallbackDetails): Promise<void> {
+async function adopt(tabId: number, sourceTabId: number): Promise<void> {
   const generation = switchGeneration;
-  const tabId = details.tabId;
-  if (handledNavigationTargets.has(tabId)) return;
-  handledNavigationTargets.add(tabId);
-  const candidate = createdTargetCandidates.get(tabId);
-  try {
-    const workspace = await ownerOf(details.sourceTabId);
-    if (workspace === null) {
-      log("ignored new target from uncontrolled source", {
-        tabId, sourceTabId: details.sourceTabId, sourceFrameId: details.sourceFrameId,
-        openerTabId: (await chrome.tabs.get(tabId).catch(() => undefined))?.openerTabId ?? null,
-      });
-      return;
-    }
-    if (!aiInputJustReached(details.sourceTabId)) {
-      // The AI's input did not just reach the page: the person opened this from the AI's page (a
-      // middle click, a link they followed). It is theirs; the AI never sees it.
-      log("left a tab the person opened from an AI page as theirs", { tabId, sourceTabId: details.sourceTabId, workspace });
-      return;
-    }
-
-    if (retired(generation)) { await removeAiTabs([tabId]).catch(() => undefined); return; }
-    const [child, source] = await Promise.all([
-      chrome.tabs.get(tabId).catch(() => undefined),
-      chrome.tabs.get(details.sourceTabId).catch(() => undefined),
-    ]);
-    if (!child || child.id === undefined || !source || source.windowId === undefined) {
-      log("controlled page target disappeared before it could be adopted", { tabId, sourceTabId: details.sourceTabId });
-      return;
-    }
-
-    const originalWindowId = child.windowId;
-    const focusMark = focusHistoryBase + focusHistory.length;
-    const activationMark = activationHistoryBase + activationHistory.length;
-    const focusedBeforeMove = (await chrome.windows.getAll().catch(() => []))
-      .find((window) => window.focused)?.id;
-    const candidatePrevious = candidate?.previousActiveTabId !== undefined
-      ? await chrome.tabs.get(candidate.previousActiveTabId).catch(() => undefined)
-      : undefined;
-    const restoreCandidate: CreatedTargetCandidate = {
-      windowId: candidate?.windowId ?? child.windowId ?? source.windowId,
-      previousActiveTabId: candidatePrevious?.windowId === source.windowId && candidatePrevious.id !== tabId
-        ? candidatePrevious.id
-        : lastActiveTabByWindow.get(source.windowId),
-      previousFocusedWindowId: candidate?.previousFocusedWindowId
-        ?? createdWindowCandidates.get(originalWindowId ?? -1)?.previousFocusedWindowId
-        ?? lastFocusedWindowId,
-    };
-    if (child.windowId !== source.windowId) {
-      // A named window.open popup is born in a separate window. Move only after
-      // the webNavigation event proves the controlled source created it.
-      await chrome.tabs.move(tabId, { windowId: source.windowId, index: -1 });
-    }
-    await setOwner(tabId, workspace);
-    if (retired(generation)) { await removeAiTabs([tabId]).catch(() => undefined); return; }
-    adoptedListener(child, workspace);
-    if (aiTabGroupingEnabled) await addToAiTabGroup(tabId);
-    await muteAiTab(tabId);
-    await restoreChildSelection(tabId, details.sourceTabId, source.windowId, restoreCandidate, activationMark);
-    await restoreChildWindowFocus(originalWindowId, source.windowId, restoreCandidate, focusedBeforeMove, focusMark);
-    if (retired(generation)) { await removeAiTabs([tabId]).catch(() => undefined); return; }
-    log("adopted target created by controlled page", {
-      tabId, sourceTabId: details.sourceTabId, sourceFrameId: details.sourceFrameId,
-      openerTabId: child.openerTabId ?? null,
-      movedFromWindowId: originalWindowId === source.windowId ? null : originalWindowId,
-    });
-  } finally {
-    createdTargetCandidates.delete(tabId);
-    const candidateWindowId = candidate?.windowId;
-    if (candidateWindowId !== undefined && candidateWindowId !== (await chrome.tabs.get(tabId).catch(() => undefined))?.windowId) {
-      createdWindowCandidates.delete(candidateWindowId);
-    }
-    handledNavigationTargets.delete(tabId);
-  }
-}
-
-async function restoreChildSelection(
-  childTabId: number,
-  sourceTabId: number,
-  sourceWindowId: number,
-  candidate: CreatedTargetCandidate | undefined,
-  activationMark: number,
-): Promise<void> {
-  const child = await chrome.tabs.get(childTabId).catch(() => undefined);
-  if (!child?.active) return; // The user selected something else during attribution.
-  const [active] = await chrome.tabs.query({ active: true, windowId: sourceWindowId });
-  if (active?.id !== childTabId) return;
-
-  const rememberedId = candidate?.previousActiveTabId;
-  const remembered = rememberedId !== undefined
-    ? await chrome.tabs.get(rememberedId).catch(() => undefined)
-    : undefined;
-  const fallback = remembered?.windowId === sourceWindowId ? remembered
-    : await chrome.tabs.get(sourceTabId).catch(() => undefined);
-  // The lookups above yield to Chrome. A tab the user selected meanwhile is the
-  // user's decision; do not overwrite it with the remembered selection.
-  if (userSelectedAfter(childTabId, sourceWindowId, activationMark)) return;
-  const [stillActive] = await chrome.tabs.query({ active: true, windowId: sourceWindowId });
-  if (stillActive?.id !== childTabId || userSelectedAfter(childTabId, sourceWindowId, activationMark)) return;
-  if (fallback?.id !== undefined && fallback.id !== childTabId && fallback.windowId === sourceWindowId) {
-    await chrome.tabs.update(fallback.id, { active: true });
-    log("restored prior tab selection after source-confirmed child", {
-      childTabId, activeTabId: fallback.id, sourceTabId,
-    });
-  } else {
-    await chrome.tabs.update(childTabId, { active: false });
-    log("deactivated source-confirmed child after selection race", { childTabId, sourceTabId });
-  }
-}
-
-/**
- * True when Chrome reported another tab selected in the window since adoption
- * began, even if the child was selected again afterwards: that is the person
- * choosing, and their latest choice stays.
- */
-function userSelectedAfter(childTabId: number, windowId: number, activationMark: number): boolean {
-  const lastActive = lastActiveTabByWindow.get(windowId);
-  if (lastActive !== undefined && lastActive !== childTabId) return true;
-  return activationHistory.slice(Math.max(0, activationMark - activationHistoryBase))
-    .some((entry) => entry.windowId === windowId && entry.tabId !== childTabId);
-}
-
-async function restoreChildWindowFocus(
-  childWindowId: number,
-  sourceWindowId: number,
-  candidate: CreatedTargetCandidate | undefined,
-  focusedBeforeMove: number | undefined,
-  focusMark: number,
-): Promise<void> {
-  if (childWindowId === sourceWindowId) return;
-  const previousWindowId = candidate?.previousFocusedWindowId
-    ?? createdWindowCandidates.get(childWindowId)?.previousFocusedWindowId;
-  if (previousWindowId === undefined || previousWindowId === childWindowId) return;
-  const focusVersion = focusedStateVersion;
-  const windows = await chrome.windows.getAll().catch(() => []);
-  const focused = windows.find((window) => window.focused);
-  // Moving the only popup tab may automatically focus the source window; treat
-  // that as the same transient popup focus only if the popup was focused before
-  // the move. Otherwise leave the user's later focus decision alone.
-  if (focused?.id !== childWindowId
-    && !(focusedBeforeMove === childWindowId && focused?.id === sourceWindowId)) return;
-  if (!windows.some((window) => window.id === previousWindowId)) return;
-  // Moving the popup tab only hands focus between the popup and its source
-  // window. Focus reported on any other window since adoption began came from
-  // the person; keep their choice. (A person clicking the source window itself
-  // cannot be told apart from that handoff.)
-  const sinceAdoption = focusHistory.slice(Math.max(0, focusMark - focusHistoryBase));
-  if (sinceAdoption.some((id) => id !== childWindowId && id !== sourceWindowId && id !== chrome.windows.WINDOW_ID_NONE)) return;
-  // A focus change Chrome reports while or after taking the snapshot, to a window
-  // other than the one the snapshot saw, is a later choice (the user's, whichever window it
-  // is); keep it. A late echo of the snapshot's own focus is not.
-  if (focusedStateVersion !== focusVersion && lastFocusedWindowId !== focused?.id) return;
-  try {
-    await chrome.windows.update(previousWindowId, { focused: true });
-    log("restored prior window focus after source-confirmed popup", {
-      childWindowId, focusedWindowId: previousWindowId,
-    });
-  } catch (error) {
-    log("prior window focus restore failed:", error instanceof Error ? error.message : String(error));
-  }
+  const workspace = await ownerOf(sourceTabId);
+  if (workspace === null) return;   // a page of the person's own tab opened it
+  if (retired(generation)) { await removeAiTabs([tabId]).catch(() => undefined); return; }
+  await setOwner(tabId, workspace);
+  if (retired(generation)) { await removeAiTabs([tabId]).catch(() => undefined); return; }
+  if (aiTabGroupingEnabled) await addToAiTabGroup(tabId);
+  log("adopted a page an AI tab opened", { tabId, sourceTabId, workspace });
 }

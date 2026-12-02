@@ -207,7 +207,6 @@ const {
   setAiTabGroupingEnabled,
   setTargetTab,
   installTabWatch,
-  noteAiInput,
 } = await import("../entrypoints/lib/target.ts");
 
 let passed = 0;
@@ -235,77 +234,27 @@ check(
     && (await listDccbTabs()).map(tab => tab.id).join() === "10,40",
 );
 
-// A new tab is only observed at creation time. Its (misreported) opener does not grant ownership or
-// trigger movement/deactivation until the browser's sourceTabId proves an AI tab opened it.
+// A page an AI tab opens joins its work space; Chrome places it as it does any tab.
 await onCreated.emit({ ...tabsById.get(30) });
-await tick();
-check(
-  "a new tab is untouched until source navigation confirms it",
-  await ownerOf(30) === null && tabsById.get(30)?.active === true && tabsById.get(30)?.windowId === 2
-    && moves.length === 0 && updates.length === 0 && windowUpdates.length === 0,
-  JSON.stringify({ popup: tabsById.get(30), moves, updates }),
-);
-// The person opens a link from the AI's page (no AI input reached it just before): theirs, untouched.
-tabsById.set(35, { id: 35, groupId: -1, windowId: 1, active: true, openerTabId: 10, url: "https://video.test/", title: "Person's video" });
-await onCreated.emit({ ...tabsById.get(35) });
-await onCreatedNavigationTarget.emit({ tabId: 35, sourceTabId: 10, sourceFrameId: 0, url: "https://video.test/", timeStamp: Date.now() });
-await tick();
-check(
-  "a tab the person opens from an AI page stays theirs, in front",
-  await ownerOf(35) === null && tabsById.get(35)?.active === true,
-  JSON.stringify({ tab: tabsById.get(35) }),
-);
-tabsById.delete(35);
-noteAiInput(10); // the AI's click reaches its tab, which then opens a page
 await onCreatedNavigationTarget.emit({ tabId: 30, sourceTabId: 10, sourceFrameId: 0, url: "https://popup.test/", timeStamp: Date.now() });
 await tick();
 check(
-  "a page an AI tab opens joins its work space, inactive, without a tab group",
-  await ownerOf(30) === "default" && tabsById.get(30)?.active === false && tabsById.get(30)?.groupId === -1
-    && tabsById.get(20)?.active === true,
-  JSON.stringify({ child: tabsById.get(30), human: tabsById.get(20), updates }),
+  "a page an AI tab opens joins its work space, without a tab group and without being moved",
+  await ownerOf(30) === "default" && tabsById.get(30)?.groupId === -1 && moves.length === 0,
+  JSON.stringify({ child: tabsById.get(30), moves }),
 );
-
-// A tab the person opens while the AI works stays theirs and stays in front.
-tabsById.set(50, { id: 50, groupId: -1, windowId: 1, active: true, openerTabId: 20, url: "https://child.test/", title: "Misreported opener child" });
-tabsById.get(20).active = false;
+// The same when a person clicked the link on the AI's page: it is an AI tab all the same.
+tabsById.set(50, { id: 50, groupId: -1, windowId: 1, active: true, openerTabId: 10, url: "https://child.test/", title: "Opened on the AI's page" });
 await onCreated.emit({ ...tabsById.get(50) });
-await onActivated.emit({ tabId: 50, windowId: 1 });
-tabsById.set(60, { id: 60, groupId: -1, windowId: 1, active: true, url: "https://user-created.test/", title: "User-created" });
-tabsById.get(50).active = false;
-await onCreated.emit({ ...tabsById.get(60) });
-await onActivated.emit({ tabId: 60, windowId: 1 });
-noteAiInput(10);
 await onCreatedNavigationTarget.emit({ tabId: 50, sourceTabId: 10, sourceFrameId: 0, url: "https://child.test/", timeStamp: Date.now() });
 await tick();
-check(
-  "a tab the person opens meanwhile stays theirs and in front while the AI's child is adopted",
-  await ownerOf(50) === "default" && tabsById.get(50)?.active === false
-    && await ownerOf(60) === null && tabsById.get(60)?.active === true,
-  JSON.stringify({ child: tabsById.get(50), personal: tabsById.get(60), updates }),
-);
+check("whoever clicked, a page an AI tab opens is an AI tab", await ownerOf(50) === "default");
+// A page the person's own tab opens is not the AI's.
+tabsById.set(60, { id: 60, groupId: -1, windowId: 1, active: true, openerTabId: 20, url: "https://user-created.test/", title: "User-created" });
+await onCreated.emit({ ...tabsById.get(60) });
 await onCreatedNavigationTarget.emit({ tabId: 60, sourceTabId: 20, sourceFrameId: 0, url: "https://user-created.test/", timeStamp: Date.now() });
 await tick();
 check("a page the person's tab opens is never adopted", await ownerOf(60) === null);
-
-// A window.open popup from an AI tab moves next to its source; the person's focus comes back.
-await chrome.windows.update(1, { focused: true });
-windowsById.set(4, { id: 4, focused: true, type: "popup" });
-windowsById.get(1).focused = false;
-await onWindowCreated.emit({ ...windowsById.get(4) });
-await onFocusChanged.emit(4);
-tabsById.set(70, { id: 70, groupId: -1, windowId: 4, active: true, openerTabId: 20, url: "https://ai-popup.test/", title: "AI popup" });
-await onCreated.emit({ ...tabsById.get(70) });
-await onActivated.emit({ tabId: 70, windowId: 4 });
-noteAiInput(10);
-await onCreatedNavigationTarget.emit({ tabId: 70, sourceTabId: 10, sourceFrameId: 0, url: "https://ai-popup.test/", timeStamp: Date.now() });
-await tick();
-check(
-  "an AI popup window's tab moves next to its source, inactive, and the prior window keeps focus",
-  await ownerOf(70) === "default" && tabsById.get(70)?.active === false && tabsById.get(70)?.windowId === 1
-    && windowsById.get(1)?.focused === true,
-  JSON.stringify({ tab: tabsById.get(70), windows: [...windowsById.values()] }),
-);
 
 // New AI tabs default to ungrouped, next to the work space's other tabs or in the last focused
 // normal window; a second work space gets its own tabs in the same way.
@@ -350,7 +299,6 @@ check(
 );
 tabsById.set(95, { id: 95, groupId: -1, windowId: 1, active: true, openerTabId: groupedResearch.id, url: "https://research-child.test/", title: "AI child" });
 await onCreated.emit({ ...tabsById.get(95) });
-noteAiInput(groupedResearch.id);
 await onCreatedNavigationTarget.emit({ tabId: 95, sourceTabId: groupedResearch.id, sourceFrameId: 0, url: "https://research-child.test/", timeStamp: Date.now() });
 await tick();
 check(

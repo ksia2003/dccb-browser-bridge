@@ -37,15 +37,10 @@ interface PendingAttachment {
 }
 const pendingAttachments = new Map<number, PendingAttachment>();
 let executionEnabled = true;
-/** Tabs muted by the focus-emulation guard, with the timer that unmutes them. */
-const focusEmulationMutes = new Map<number, ReturnType<typeof setTimeout>>();
 type DetachHook = (tabId: number) => void;
 const detachHooks = new Set<DetachHook>();
 
 function forgetTabState(tabId: number): void {
-  const mute = focusEmulationMutes.get(tabId);
-  if (mute !== undefined) clearTimeout(mute);
-  focusEmulationMutes.delete(tabId);
   for (const hook of detachHooks) {
     try { hook(tabId); }
     catch (error) { log("detach cleanup hook failed", tabId, error instanceof Error ? error.message : error); }
@@ -195,7 +190,6 @@ async function attachFresh(tabId: number, record: PendingAttachment): Promise<vo
     // Match Playwright's Chromium setup. Configure page-level focus emulation
     // before publishing attachment state or invoking observers, without
     // calling send() (which would recursively enter attach()).
-    await muteForFocusEmulation(tabId);
     await Promise.race([
       rawSend({ tabId }, "Emulation.setFocusEmulationEnabled", { enabled: true }),
       record.cancellation.then(() => { throw new Error("Browser Bridge is off"); }),
@@ -312,7 +306,6 @@ export async function sendInput<T = unknown>(
   params: Record<string, unknown>,
   options: { sessionId?: string; waitForAck?: boolean; draw?: (tabId: number) => Promise<void> } = {},
 ): Promise<T | undefined> {
-  releaseFocusEmulationMute(tabId);
   const pending = send<T>(tabId, method, params, options.sessionId);
   let acknowledged = false;
   pending.then(() => { acknowledged = true; }, () => { acknowledged = true; });
@@ -323,29 +316,6 @@ export async function sendInput<T = unknown>(
     return undefined;
   }
   return withTimeout(pending, INPUT_TIMEOUT_MS, `${method} was not acknowledged within ${INPUT_TIMEOUT_MS} ms on tab ${tabId}`);
-}
-
-// --- Focus-emulation mute guard -------------------------------------------------
-//
-// Claude in Chrome (`muteForFocusEmulation`): focus emulation makes a hidden tab
-// report itself visible, so a page may start playing media the person cannot
-// see. Mute it while it is hidden, for at most 5 s or until the first input.
-
-const FOCUS_EMULATION_MUTE_MS = 5_000;
-
-async function muteForFocusEmulation(tabId: number): Promise<void> {
-  const tab = await chrome.tabs.get(tabId).catch(() => undefined);
-  if (!tab || tab.active || tab.mutedInfo?.muted) return;
-  await chrome.tabs.update(tabId, { muted: true }).catch(() => undefined);
-  focusEmulationMutes.set(tabId, setTimeout(() => releaseFocusEmulationMute(tabId), FOCUS_EMULATION_MUTE_MS));
-}
-
-function releaseFocusEmulationMute(tabId: number): void {
-  const timer = focusEmulationMutes.get(tabId);
-  if (timer === undefined) return;
-  clearTimeout(timer);
-  focusEmulationMutes.delete(tabId);
-  void chrome.tabs.update(tabId, { muted: false }).catch(() => undefined);
 }
 
 // --- Detach event handling --------------------------------------------------

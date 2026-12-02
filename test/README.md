@@ -4,10 +4,10 @@
   - `peer-uid`, `enrollment`, `public-door` (unit + integration), `http-handler`, `http-control`,
     `ws-origin`, `v8-profile`, `relay-release`: enrollment, the public door, loopback account checks
   - `target.unit.test.mjs`: the AI's tabs — ownership, background tabs with no group, adopting tabs
-    a controlled page opens on the AI's input (one the person opens stays theirs), the popup card's tab, leaving 1.2.x's tab group behind
-  - `tab-lifecycle.unit.mjs`: nothing closes on a timer; `close` closes every AI tab of the work
-    space; a child is not the engine's on its opener alone; AI tabs are muted until looked at; the
-    debugger lets go when the engine leaves
+    a controlled page opens, the popup card's tab, leaving 1.2.x's tab group behind
+  - `tab-lifecycle.unit.mjs`: an engine that leaves keeps its tabs and detaches; `close` closes every
+    AI tab of the work space; a page an AI tab opens is the engine's; closing an AI tab or Cancel
+    stops nothing beyond it
   - `pairing.unit.mjs`: the address and the code from one paste
   - `duplicate-browsers.integration.mjs`: an old unpacked copy next to the Web Store copy
   - `cdp-lifecycle.unit.mjs`: attach with focus emulation, detach clean-up

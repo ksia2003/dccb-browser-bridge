@@ -21,8 +21,7 @@
 //   - frames ride Browser Bridge's relay WebSocket as pipe_* messages, one channel per engine;
 //   - a channel may attach only to the tabs the AI opened for its work space (lib/target.ts; the
 //     original accepts any tabId); the next engine of the work space gets those tabs back instead
-//     of a new one (owner 11-06); they close when the AI says it is done, all of them (6.2.0,
-//     owner 12-02); a tab one of them opens joins only when the AI's input opened it (target.ts);
+//     of a new one (owner 11-06); they all close when the AI says it is done (6.2.0, owner 12-02);
 //   - attach goes through lib/cdp.ts: focus emulation, the mute guard, Bridge on/off;
 //   - Input.* goes through cdp.sendInput (Claude in Chrome's draw-if-held, 5 s acknowledgement:
 //     an unacknowledged input is an error, never a silent "done");
@@ -32,7 +31,7 @@
 //     leaves Page.captureScreenshot unanswered, so each click cost 3 × 2 s (owner PC 11-07).
 
 import * as cdp from "./cdp";
-import { createControlledTab, isControlledTab, listDccbTabs, noteAiInput, normalizeWorkspace, onAdopted, removeAiTabs, setStoppedByPerson, stoppedByPerson } from "./target";
+import { createControlledTab, isControlledTab, listDccbTabs, normalizeWorkspace, removeAiTabs } from "./target";
 import type { PipeCommand, PipeEvent, PipeResponse } from "../../shared/protocol";
 
 type Send = (frame: PipeResponse | PipeEvent) => void;
@@ -66,21 +65,9 @@ async function letGo(tabs: chrome.tabs.Tab[]): Promise<number[]> {
   return closing;
 }
 
-/** What the engine hears after the person stopped the work space (it may not open or attach again). */
-export const PERSON_STOP_MESSAGES = {
-  closed: "the person closed the AI's tab. Ask them in chat whether to go on; if they agree, run pc-browser close and start again.",
-  cancelled: "the person pressed Cancel on Chrome's debugging bar to stop the AI. Ask them in chat whether to go on; if they agree, run pc-browser close and start again.",
-} as const;
-async function refuseIfStopped(workspace: string): Promise<void> {
-  const stop = await stoppedByPerson(workspace);
-  if (stop) throw new Error(PERSON_STOP_MESSAGES[stop]);
-}
-
 export async function closeWorkspaceTabs(workspaceValue: unknown): Promise<number[]> {
   const workspace = normalizeWorkspace(workspaceValue);
   const closed = await letGo(await listDccbTabs(workspace));
-  // The AI finished; whatever the person stopped before, the next task may start again.
-  await setStoppedByPerson(workspace, null);
   onChange();
   return closed;
 }
@@ -127,17 +114,13 @@ export function installPipe(sendFrame: Send, changed: () => void, refuse: () => 
     for (const [id, channel] of channels) {
       if (!channel.attached.delete(source.tabId)) continue;
       event(id, "chrome.debugger.onDetach", [source, reason]);
-      // Cancel on the debugging bar is the person saying stop: no quiet re-attach (owner 11-08).
-      if (reason === "canceled_by_user") void setStoppedByPerson(channel.workspace, "cancelled");
     }
   });
-  // A tab an AI tab opened (window.open, target=_blank) joins its work space only once target.ts has
-  // made it the AI's (the AI's input opened it); the opener alone is not enough, a person may have
-  // opened it from the AI's page.
-  onAdopted((tab, workspace) => {
-    if (tab.id === undefined) return;
+  chrome.tabs.onCreated.addListener(tab => {
+    // A tab opened by a channel's tab (window.open, target=_blank) joins that work space.
+    if (tab.id === undefined || tab.openerTabId === undefined) return;
     for (const [id, channel] of channels) {
-      if (channel.workspace !== workspace || channel.known.has(tab.id)) continue;
+      if (!channel.known.has(tab.openerTabId)) continue;
       channel.known.add(tab.id);
       event(id, "chrome.tabs.onCreated", [tabForWire(tab)]);
     }
@@ -160,9 +143,8 @@ export async function openPipe(channel: string, workspaceValue: string): Promise
     const entry: Channel = { workspace, attached: new Set(), known: new Set(), screencasts: new Set() };
     channels.set(channel, entry);
     let tabs = (await listDccbTabs(workspace)).filter(debuggable);
-    // No tab to give back: open one, unless the person closed the last one (the engine then hears
-    // why when it tries to open a page).
-    if (tabs.length === 0 && !(await stoppedByPerson(workspace))) tabs = [await createControlledTab("about:blank", workspace)];
+    // No tab to give back: open one.
+    if (tabs.length === 0) tabs = [await createControlledTab("about:blank", workspace)];
     if (channels.get(channel) !== entry) return; // closed while tabs were being listed or opened: retired
     for (const tab of tabs) {
       entry.known.add(tab.id!);
@@ -291,7 +273,6 @@ async function captureScreenshot(tabId: number, params: Record<string, unknown>)
 async function run(channelId: string, entry: Channel, method: string, params: unknown[]): Promise<unknown> {
   switch (method) {
     case "chrome.debugger.attach": {
-      await refuseIfStopped(entry.workspace);
       const tabId = await owned(entry, (params[0] as { tabId?: unknown })?.tabId);
       await cdp.ensureAttached(tabId);
       entry.attached.add(tabId);
@@ -308,18 +289,13 @@ async function run(channelId: string, entry: Channel, method: string, params: un
       if (!entry.attached.has(tabId)) throw new Error(`tab ${tabId} is not attached`);
       const cdpMethod = String(params[1]);
       const cdpParams = (params[2] ?? {}) as Record<string, unknown>;
-      if (cdpMethod.startsWith("Input.")) {
-        // Marked before it is sent: a page opens the new tab while Chrome is still answering the input.
-        noteAiInput(tabId);
-        return await cdp.sendInput(tabId, cdpMethod, cdpParams, { sessionId: target.sessionId, draw: drawFrame }) ?? {};
-      }
+      if (cdpMethod.startsWith("Input.")) return await cdp.sendInput(tabId, cdpMethod, cdpParams, { sessionId: target.sessionId, draw: drawFrame }) ?? {};
       if (cdpMethod === "Page.startScreencast" && !target.sessionId) entry.screencasts.add(tabId);
       if (cdpMethod === "Page.stopScreencast" && !target.sessionId) entry.screencasts.delete(tabId);
       if (cdpMethod === "Page.captureScreenshot" && !target.sessionId) return await captureScreenshot(tabId, cdpParams);
       return await cdp.send(tabId, cdpMethod, cdpParams, target.sessionId) ?? {};
     }
     case "chrome.tabs.create": {
-      await refuseIfStopped(entry.workspace);
       const url = (params[0] as { url?: string } | undefined)?.url;
       const tab = await createControlledTab(url || "about:blank", entry.workspace);
       entry.known.add(tab.id!);

@@ -8,9 +8,9 @@
 - `entrypoints/` — 확장(WXT MV3)
   - `background.ts`: relay WS, 등록(v8), keepalive, 팝업 상태, 알람(재연결·남은 AI 탭 닫기)
   - `lib/pipe.ts`: 통로. Playwright 확장 protocol v2 + DCCB 몫(작업 공간이 연 탭만, 뒤 탭 입력 전 그리기, 가려진·최소화 창 스크린샷, 끝난 작업의 탭 닫기)
-  - `lib/target.ts`: AI 탭(그룹 없는 뒤쪽 탭, 음소거, 작업 공간별 주인), AI의 입력으로 AI 탭이 연 새 탭 편입, 1.2.x 그룹 정리
+  - `lib/target.ts`: AI 탭(그룹 없는 뒤쪽 탭, 작업 공간별 주인), AI 탭이 연 새 탭 편입, 1.2.x 그룹 정리
   - `lib/pairing.ts`: 대시보드의 주소와 코드를 함께 붙여 넣으면 두 칸으로 나누기
-  - `lib/cdp.ts`: attach(초점 에뮬레이션·음소거 가드), 입력·그리기
+  - `lib/cdp.ts`: attach(초점 에뮬레이션), 입력·그리기
   - `lib/tools/`: 확장이 직접 하는 도구 셋 — `fetch`(탭 없이 사람 쿠키로 요청), `close`(작업 공간의 탭 닫기), `extension`(version·reload)
   - `lib/v8-auth.ts`: 주소+코드 등록, 토큰 갱신(갱신 토큰도 갱신할 때마다 새로 받음), 끄기 스위치, 연결 상태와 재시도 이유
   - `lib/badge.ts`·`lib/connection-detail.ts`·`lib/heartbeat.ts`: 툴바 배지 규칙, 팝업의 연결 중 문구, 소켓 무응답 판정(Chrome 없이 시험하려고 분리)
@@ -37,7 +37,7 @@ relay는 시작할 때 토큰 파일 옆에 `http-control.secret`(0600)을 만�
 
 ## 사람 크롬의 AI 탭
 
-AI 탭은 기본으로 그룹 없이 사람 창의 뒤쪽 탭으로 열리고 앞으로 오지 않는다(HOME의 settings.yaml에 `browserBridge: {tabGroup: true}`를 켠 경우에만 창마다 `AI · <기기 이름>` 그룹으로 묶는다. `Page.bringToFront`·`Target.activateTarget`은 relay가 삼킨다). 크롬은 탭 그룹을 모두 북마크줄 "저장된 탭 그룹"에 올리고 창을 닫아도 남겨 두기 때문에 기본값은 그룹을 쓰지 않는다(owner 11-08). AI 탭은 사람이 볼 때까지 음소거다. 탭은 시간이 지났다고 사라지지 않는다: AI가 끝났다고 하면(`pc-browser close` = agent-browser close + 확장의 `close` 도구) 그 작업 공간의 AI 탭이 사람이 봤든 안 봤든 모두 닫힌다(6.2.0, owner 12-02. 6.0.0~6.1.0은 사람이 본 탭을 남겨 빈 탭이 쌓였다). 엔진이 떠나도 탭은 남아 다음 엔진이 다시 쓰고, 디버거는 떼어 크롬의 디버깅 표시줄이 사라진다. 사람이 작업 공간의 마지막 AI 탭을 닫으면 AI가 `close`로 끝내기 전까지 새 탭을 열 수 없다(AI가 먼저 물어보게). `target=_blank`·`window.open` 자식은 `webNavigation.onCreatedNavigationTarget`의 `sourceTabId`가 AI 탭이고 그 탭에 AI의 입력(`Input.*`)이 5초 안에 닿았을 때만 그 작업 공간에 들어온다. 그렇지 않으면 사람이 AI의 페이지에서 연 탭이라 사람 것이다(6.2.0). 사람은 팝업의 페이지 카드를 눌러 AI 탭으로 간다. 팝업의 "AI가 이 Chrome 쓰기" 스위치를 끄면 AI가 일하는 중이든 아니든 AI 탭이 모두 닫히고 연결이 끊긴다. 로그인·캡차처럼 사람이 할 일은 AI가 채팅으로 부탁한다.
+AI 탭은 기본으로 그룹 없이 사람 창의 뒤쪽 탭으로 열리고 앞으로 오지 않는다(HOME의 settings.yaml에 `browserBridge: {tabGroup: true}`를 켠 경우에만 창마다 `AI · <기기 이름>` 그룹으로 묶는다. `Page.bringToFront`·`Target.activateTarget`은 relay가 삼킨다). 크롬은 탭 그룹을 모두 북마크줄 "저장된 탭 그룹"에 올리고 창을 닫아도 남겨 두기 때문에 기본값은 그룹을 쓰지 않는다(owner 11-08). 탭은 시간이 지났다고 사라지지 않는다: AI가 끝났다고 하면(`pc-browser close` = agent-browser close + 확장의 `close` 도구) 그 작업 공간의 AI 탭이 모두 닫힌다(6.2.0, owner 12-02). 엔진이 떠나도 탭은 남아 다음 엔진이 다시 쓰고, 디버거는 떼어 크롬의 디버깅 표시줄이 사라진다. `target=_blank`·`window.open` 자식은 `webNavigation.onCreatedNavigationTarget`의 `sourceTabId`가 AI 탭이면 누가 눌렀든 그 작업 공간의 AI 탭이 된다. 6.2.0은 사람을 위한 장치(본 탭 남기기, 음소거, 사람이 닫거나 취소하면 멈춤, 새 탭이 뜰 때 화면 되돌리기)를 모두 뺐다(owner 12-02). 사람은 팝업의 페이지 카드를 눌러 AI 탭으로 간다. 팝업의 "AI가 이 Chrome 쓰기" 스위치를 끄면 AI가 일하는 중이든 아니든 AI 탭이 모두 닫히고 연결이 끊긴다. 로그인·캡차처럼 사람이 할 일은 AI가 채팅으로 부탁한다.
 
 ## 연결과 로그인
 
