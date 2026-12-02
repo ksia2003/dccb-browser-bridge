@@ -131,18 +131,16 @@ try {
   assert.equal((await aiTabs()).length, 1, "the next task opens one background tab");
   console.log("  PASS  an engine that leaves keeps its tab and lets go of the debugger; close closes it; the next task opens one");
 
-  // The person closes the AI's tab mid-task: agent-browser would quietly open a new one, so the
-  // extension refuses until the AI has asked (and finished with close).
+  // The person closes the AI's tab mid-task: nothing is refused; the AI goes on in a new tab.
   await inWorker("chrome.storage.session.get('v8TabWorkspaces').then(s => chrome.tabs.query({}).then(tabs => chrome.tabs.remove(tabs.filter(t => s.v8TabWorkspaces?.[t.id]).map(t => t.id))))");
   await sleep(800);
-  const reopened = ab("open", "https://example.org/?reopen");
-  assert.ok(!reopened.ok && /No active page/.test(reopened.out), `agent-browser has no page left: ${reopened.out.slice(0, 200)}`);
-  const newTab = ab("tab", "new", "https://example.org/?reopen");
-  assert.ok(!newTab.ok && /the person closed the AI's tab/.test(newTab.out), `no new tab until the AI asked: ${newTab.out.slice(0, 200)}`);
-  assert.deepEqual(await aiTabs(), [], "nothing reopened behind the person's back");
-  assert.ok((await control("/send", { tool: "close", args: { workspace: "live" } })).result, "pc-browser close (the AI asked and goes on)");
-  assert.ok(ab("open", "https://example.org/?again").ok, "after close the engine may open a tab again");
-  console.log("  PASS  when the person closes the AI's tab, no tab reopens until the AI asks and closes");
+  // agent-browser opens a page of its own when its page closes; the AI goes on there.
+  assert.ok(ab("open", "https://example.org/?reopen").ok, "the AI goes on after the person closed its tab");
+  assert.ok((await aiTabs()).length >= 1);
+  assert.ok((await control("/send", { tool: "close", args: { workspace: "live" } })).result);
+  assert.deepEqual(await aiTabs(), [], "close closes every AI tab, the one agent-browser reopened too");
+  assert.ok(ab("open", "https://example.org/?again").ok);
+  console.log("  PASS  when the person closes the AI's tab, the AI goes on; close leaves none");
 
   // No tab group at all (owner 11-08: Chrome keeps every group in its saved-groups bar), and a second
   // work space sees only its own tab.
