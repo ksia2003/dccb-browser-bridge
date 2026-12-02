@@ -137,8 +137,14 @@ export function installTabWatch(): void {
  */
 export const AI_INPUT_OPENS_MS = 5_000;
 const lastAiInput = new Map<number, number>();
-export function noteAiInput(tabId: number): void {
-  lastAiInput.set(tabId, Date.now());
+export function noteAiInput(tabId: number): number {
+  const at = Date.now();
+  lastAiInput.set(tabId, at);
+  return at;
+}
+/** The input marked at `mark` was refused by Chrome: it opened nothing (a later input's mark stays). */
+export function forgetAiInput(tabId: number, mark: number): void {
+  if (lastAiInput.get(tabId) === mark) lastAiInput.delete(tabId);
 }
 function aiInputJustReached(tabId: number): boolean {
   const at = lastAiInput.get(tabId);

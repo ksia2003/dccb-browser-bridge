@@ -120,9 +120,16 @@ function wsIsLive(): boolean {
 // --- WebSocket (bearer via subprotocol) ------------------------------------
 
 /** Open the gated WS. No-op if a socket is already live or no bearer exists. */
+/**
+ * True while a new login is replacing the old one (`newLogin`): the new profile is already saved, but the old
+ * connection's AI tabs are still closing and their records not yet forgotten. Nothing connects or resumes AI
+ * work until that is done, so the new HOME never sees the old one's tabs.
+ */
+let replacingLogin = false;
 function openSocket(): void {
   // The person's switch is off: nothing reconnects (alarm, backoff and token refresh all land here).
   if (!auth.isEnabled()) return;
+  if (replacingLogin) return;
   if (reconnectTimer !== null) {
     clearTimeout(reconnectTimer);
     reconnectTimer = null;
@@ -611,12 +618,15 @@ export default defineBackground(() => {
       announceName: name => { if (bound) { send({ type: "extension_rename", name }); socketName = name; } },
       // A new code: end the old connection's work and close its AI tabs before the new socket opens.
       newLogin: async () => {
-        await stopWorkAndCloseAiTabs(async () => closeSocket());
-        await forgetOldConnection();
+        replacingLogin = true;
+        try {
+          await stopWorkAndCloseAiTabs(async () => closeSocket());
+          await forgetOldConnection();
+        } finally { replacingLogin = false; }
       },
       onChange: snap => {
         const on = snap.state === "connected" || snap.state === "connecting";
-        if (on) resumeAiWork();
+        if (on && !replacingLogin) resumeAiWork();
         void setExecutionEnabled(on);
         pushSnapshot();
       },
