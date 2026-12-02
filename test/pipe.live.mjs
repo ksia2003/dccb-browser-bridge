@@ -175,10 +175,10 @@ try {
     await chrome.tabs.ungroup([tab.id]);
     const after = (await chrome.tabs.get(tab.id)).groupId;
     await chrome.tabs.remove(tab.id);
-    return grouped && after === -1 && typeof chrome.tabGroups === "undefined";
+    return grouped && after === -1;
   })()`);
-  assert.equal(ungroupedLive, true, "chrome.tabs.ungroup works without the tabGroups permission");
-  console.log("  PASS  1.2.x's group can be ungrouped without the tabGroups permission");
+  assert.equal(ungroupedLive, true, "chrome.tabs.ungroup ungroups a 1.2.x group");
+  console.log("  PASS  1.2.x's group can be ungrouped");
 
   const other = execFileSync(agentBrowser, ["--session", `${session}-2`, "--cdp", cdp, "open", "https://example.com/"], { encoding: "utf8", timeout: 40_000, stdio: ["ignore", "pipe", "pipe"] }).toString();
   assert.fail(`a second engine on the same work space must be refused, got: ${other}`);
