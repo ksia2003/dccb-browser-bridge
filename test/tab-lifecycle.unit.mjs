@@ -87,3 +87,23 @@ await debuggerDetach.emit({ tabId: again.id }, "canceled_by_user");
 await pipe.handlePipeCommand({ type: "pipe_command", channel: "c4", id: 5, method: "chrome.debugger.attach", params: [{ tabId: again.id }] });
 assert.equal(frames.at(-1)?.error, undefined, "attaching again after Cancel works");
 console.log("  PASS  the person closing an AI tab or pressing Cancel stops nothing beyond it");
+
+// Chrome refuses one tab and another is gone already: the rest close, and the close says it failed only for a tab that stayed.
+const removeNow = chrome.tabs.remove;
+const [gone, stuck, last] = [await target.createControlledTab("https://a.test/", "refuse"), await target.createControlledTab("https://b.test/", "refuse"), await target.createControlledTab("https://c.test/", "refuse")];
+chrome.tabs.remove = async ids => {
+  for (const id of [ids].flat()) {
+    if (id === gone.id) { tabs.delete(id); throw new Error(`No tab with id: ${id}.`); }
+    if (id === stuck.id) throw new Error("Tabs cannot be edited right now (user may be dragging a tab).");
+    await removeNow(id);
+  }
+};
+await assert.rejects(pipe.closeWorkspaceTabs("refuse"), /Tabs cannot be edited right now/, "a tab Chrome refused to close is reported");
+assert.ok(tabs.has(stuck.id) && !tabs.has(last.id), "the tabs Chrome did let go are closed");
+chrome.tabs.remove = removeNow;
+assert.deepEqual(await pipe.closeWorkspaceTabs("refuse"), [stuck.id], "the next close takes the one that stayed");
+const vanished = await target.createControlledTab("https://d.test/", "refuse");
+chrome.tabs.remove = async id => { tabs.delete([id].flat()[0]); throw new Error("No tab with id"); };
+assert.deepEqual(await pipe.closeWorkspaceTabs("refuse"), [vanished.id], "a tab that is gone anyway is no failure");
+chrome.tabs.remove = removeNow;
+console.log("  PASS  close reports a tab Chrome refused to close and still closes the others");

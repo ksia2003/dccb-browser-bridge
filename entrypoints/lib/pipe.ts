@@ -58,18 +58,25 @@ const CAPTURE_WAIT_MS = 1_500;
 const SCREENCAST_WAIT_MS = 8_000;
 const DRAW_FRAME_WAIT_MS = 2_000;
 
-/** The AI is done: every tab it opened for the work space closes, looked at or not (6.2.0, owner 12-02). */
+/**
+ * The AI is done: every tab it opened for the work space closes, looked at or not (6.2.0, owner 12-02).
+ * One by one: Chrome stops at the first tab it cannot close, and one that is already gone would keep the rest open.
+ * A tab that is still there after Chrome refused makes the whole close fail, with Chrome's reason.
+ */
 async function letGo(tabs: chrome.tabs.Tab[]): Promise<number[]> {
   const closing = tabs.flatMap(tab => tab.id === undefined ? [] : [tab.id]);
-  if (closing.length) await removeAiTabs(closing).catch(error => console.log("[bb pipe] closing AI tabs failed", String(error)));
+  const refused = (await Promise.all(closing.map(async id => {
+    try { await removeAiTabs([id]); return []; }
+    catch (error) { return await chrome.tabs.get(id).then(() => [error], () => []); }
+  }))).flat();
+  if (refused.length) throw refused[0];
   return closing;
 }
 
 export async function closeWorkspaceTabs(workspaceValue: unknown): Promise<number[]> {
   const workspace = normalizeWorkspace(workspaceValue);
-  const closed = await letGo(await listDccbTabs(workspace));
-  onChange();
-  return closed;
+  try { return await letGo(await listDccbTabs(workspace)); }
+  finally { onChange(); }
 }
 
 
