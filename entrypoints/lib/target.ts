@@ -230,17 +230,52 @@ export function clearTargetTabIfMatches(tabId: number, workspace?: unknown): voi
   }
 }
 
+/** The tab in front of each window, and the one that was there before it. */
+const fronts = new Map<number, { now: number; before?: number }>();
+/** Tabs an AI tab's page has just opened, with the tab that opened them, until Chrome has put them in front once. */
+const justOpened = new Map<number, number>();
+/** Chrome puts a new tab in front within milliseconds of making it; later, it is the person who does. */
+const JUST_OPENED_MS = 500;
+
+/**
+ * A page an AI tab opened was put in front of what the person was reading: their tab comes back to the front. Chrome says that the
+ * tab was opened and that it is in front in either order, so both call this. A person who was on the AI's own page stays with it.
+ */
+function keepBehind(tabId: number): void {
+  const source = justOpened.get(tabId);
+  const front = [...fronts.values()].find(one => one.now === tabId);
+  if (source === undefined || front?.before === undefined) return;
+  justOpened.delete(tabId);
+  if (front.before === source) return;
+  void chrome.tabs.update(front.before, { active: true }).catch(error => log("the tab in front could not be put back:", String(error)));
+}
+
+function watchFronts(): void {
+  chrome.tabs.onActivated.addListener(({ tabId, windowId }) => {
+    fronts.set(windowId, { now: tabId, before: fronts.get(windowId)?.now });
+    keepBehind(tabId);
+  });
+  chrome.windows.onRemoved.addListener(windowId => { fronts.delete(windowId); });
+  void chrome.tabs.query({ active: true }).then(tabs => {
+    for (const tab of tabs) if (tab.id !== undefined && !fronts.has(tab.windowId)) fronts.set(tab.windowId, { now: tab.id });
+  }).catch(() => undefined);
+}
+
 let newTabAdopterInstalled = false;
 
 /**
  * A page an AI tab opens (target=_blank, window.open) is an AI tab of the same work space, confirmed
- * by webNavigation's sourceTabId, and closes with the others. Chrome places and focuses it as it does
- * any new tab.
+ * by webNavigation's sourceTabId, closes with the others, and stays behind the person's tab (`keepBehind`).
  */
 export function installNewTabAdopter(): void {
   if (newTabAdopterInstalled) return;
   newTabAdopterInstalled = true;
+  watchFronts();
   chrome.tabs.onReplaced.addListener((added, removed) => {
+    for (const front of fronts.values()) {
+      if (front.now === removed) front.now = added;
+      if (front.before === removed) front.before = added;
+    }
     for (const [workspace, currentTargetTabId] of currentTargets) {
       if (currentTargetTabId === removed) setTargetTab(added, workspace);
     }
@@ -263,6 +298,9 @@ async function adopt(tabId: number, sourceTabId: number): Promise<void> {
   const workspace = await ownerOf(sourceTabId);
   if (workspace === null) return;   // a page of the person's own tab opened it
   if (retired(generation)) { await removeAiTabs([tabId]).catch(() => undefined); return; }
+  justOpened.set(tabId, sourceTabId);
+  setTimeout(() => justOpened.delete(tabId), JUST_OPENED_MS);
+  keepBehind(tabId);
   await setOwner(tabId, workspace);
   if (retired(generation)) { await removeAiTabs([tabId]).catch(() => undefined); return; }
   if (aiTabGroupingEnabled) await addToAiTabGroup(tabId);

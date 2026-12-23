@@ -2,7 +2,7 @@
  * Tab grouping and two Chromes, live: a real relay with `browserBridge: {tabGroup: true}`, two real Chromiums with the built extension,
  * each with a profile of its own as on two PCs, and agent-browser over /cdp as pc-browser uses it.
  * Grouping: every AI tab of a window is in one `AI · <device>` group, the person's tabs and their own group are left as they were, their
- * tab stays in front, and `close` takes the group away. Two Chromes: a command that names none is refused and opens nothing in
+ * tab stays in front whatever the AI clicks, and `close` takes the group away. Two Chromes: a command that names none is refused and opens nothing in
  * either; one that names a Chrome works only there; a Chrome that has gone is refused, not replaced by the other.
  *
  *   npx wxt build && xvfb-run -a -s "-screen 0 1280x800x24" node test/group-two.live.mjs
@@ -53,7 +53,7 @@ const must = (session, ...args) => { const result = ab(session, ...args); assert
 // The pages the AI works on (a link that opens a new tab), from a process of their own: agent-browser
 // is called synchronously here, which would stop a server in this process from answering.
 const sitePort = await free();
-const site = spawn(process.execPath, ["-e", `require("node:http").createServer((req, res) => { res.setHeader("content-type", "text/html"); res.end(req.url.startsWith("/child") ? "<title>child</title><h1>child</h1>" : '<title>work</title><a id=pop href="/child" target=_blank>open</a>'); }).listen(${sitePort}, "127.0.0.1")`], { stdio: "ignore" });
+const site = spawn(process.execPath, ["-e", `require("node:http").createServer((req, res) => { res.setHeader("content-type", "text/html"); res.end(req.url.startsWith("/child") ? "<title>child</title><h1>child</h1>" : '<title>work</title><a id=pop href="/child" target=_blank>open</a> <button id=open onclick=window.open("/child")>window</button>'); }).listen(${sitePort}, "127.0.0.1")`], { stdio: "ignore" });
 children.push(site);
 await sleep(300);
 const page = path => `http://127.0.0.1:${sitePort}${path}`;
@@ -114,9 +114,9 @@ try {
   must("one", "--cdp", cdp("one"), "open", page("/work?1"));
   await sleep(700);
   same(await home.look(), "the AI opened a page");
-  must("one", "click", "#pop", "--new-tab");
+  must("one", "click", "#pop");
   await sleep(700);
-  same(await home.look(), "the AI opened a link in a new tab with --new-tab");
+  same(await home.look(), "the AI clicked a link that opens a tab");
   must("two", "--cdp", cdp("two"), "open", page("/work?2"));
   await sleep(1000);
   const working = await home.look(), group = working.groups.find(one => one.title === `AI · ${home.name}`);
@@ -128,10 +128,20 @@ try {
   await pcClose("one", "one");
   const half = await home.look();
   assert.deepEqual(half.ai, [group.id], "the other work space's tab stays, in the group");
-  // A plain click on a link that opens a tab: Chrome puts that tab in front, and it is left there (owner, 12-02).
+  must("two", "click", "#open");
+  await sleep(700);
+  const button = await home.look();
+  assert.equal(button.ai.length, 2, "what a button's window.open opens is an AI tab too");
+  same(button, "the AI clicked a button that opens a tab");
+  passed("a link's and a button's new tab open behind the person's tab");
+  // The person looks at the AI's own page: what it opens comes to the front there.
+  await home.inWorker(`chrome.storage.session.get('v8TabWorkspaces').then(s => chrome.tabs.query({}).then(all => chrome.tabs.update(all.find(t => s.v8TabWorkspaces?.[t.id] && t.url.includes('/work')).id, { active: true })))`);
+  await sleep(300);
+  must("two", "tab", "t1");
   must("two", "click", "#pop");
   await sleep(700);
-  assert.match((await home.look()).front.join(), / AI \/child$/, "a plain click's new tab is where Chrome puts it");
+  assert.match((await home.look()).front.join(), / AI \/child$/, "with the AI's page in front, the page it opens is shown");
+  passed("a person who is on the AI's page sees what it opens");
   await pcClose("two", "two");
   const closed = await home.look();
   assert.deepEqual([closed.ai.length, closed.groups.map(one => one.title)], [0, ["읽을 것"]], "close takes the AI group away and leaves the person's");

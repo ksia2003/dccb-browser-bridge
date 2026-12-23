@@ -574,7 +574,7 @@ export default defineBackground(() => {
   onDetach((tabId) => clearTargetTabIfMatches(tabId));
   chrome.tabs.onRemoved.addListener((tabId) => clearTargetTabIfMatches(tabId));
   // Pages a controlled tab opens (target=_blank, window.open) join its work space, confirmed by
-  // webNavigation's sourceTabId; Chrome's own focus change for them is undone.
+  // webNavigation's sourceTabId; the tab the person was on comes back to the front.
   installNewTabAdopter();
   installTabWatch();
   // The popup shows the AI's page: refresh it when an AI tab's title, address or icon changes.

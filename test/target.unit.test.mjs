@@ -256,6 +256,37 @@ await onCreatedNavigationTarget.emit({ tabId: 60, sourceTabId: 20, sourceFrameId
 await tick();
 check("a page the person's tab opens is never adopted", await ownerOf(60) === null);
 
+// Chrome puts a new tab in front. What an AI tab opens goes behind the tab the person was on, whichever of its two events comes
+// first; it stays when the person was on the AI's own page, and when the person goes to it later.
+{
+  const front = () => [...tabsById.values()].filter(tab => tab.windowId === 7 && tab.active).map(tab => tab.id).join();
+  tabsById.set(700, { id: 700, groupId: -1, windowId: 7, active: true, url: "https://reading.test/" });
+  tabsById.set(701, { id: 701, groupId: -1, windowId: 7, active: false, url: "https://ai.test/" });
+  await onActivated.emit({ tabId: 700, windowId: 7 });
+  await onCreatedNavigationTarget.emit({ tabId: 701, sourceTabId: 10 });
+  await new Promise(resolve => setTimeout(resolve, 600));   // opened in the background, and no longer "just opened"
+  const child = async (id, source, order) => {
+    tabsById.set(id, { id, groupId: -1, windowId: 7, active: false, url: "https://child.test/" });
+    const steps = { opened: () => onCreatedNavigationTarget.emit({ tabId: id, sourceTabId: source }), front: () => chrome.tabs.update(id, { active: true }) };
+    for (const step of order) { await steps[step](); await tick(); }
+  };
+  await child(702, 701, ["opened", "front"]);
+  check("a tab the AI's click opened goes behind the person's tab", front() === "700" && await ownerOf(702) === "default", front());
+  await child(703, 701, ["front", "opened"]);
+  check("also when Chrome puts it in front before it says who opened it", front() === "700", front());
+  await chrome.tabs.update(702, { active: true });
+  await tick();
+  check("the person can go to it afterwards", front() === "702", front());
+  await chrome.tabs.update(701, { active: true });
+  await child(704, 701, ["opened", "front"]);
+  check("on the AI's own page, the person sees what it opens", front() === "704", front());
+  await chrome.tabs.update(700, { active: true });
+  await child(705, 700, ["opened", "front"]);
+  check("a tab the person's own page opens stays in front", front() === "705", front());
+  for (const id of [700, 701, 702, 703, 704, 705]) await chrome.tabs.remove(id);
+  updates.length = 0; removed.length = 0;
+}
+
 // New AI tabs default to ungrouped, next to the work space's other tabs or in the last focused
 // normal window; a second work space gets its own tabs in the same way.
 const research = await createControlledTab("https://research.test/", "research");
