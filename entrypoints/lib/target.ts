@@ -247,7 +247,8 @@ function keepBehind(tabId: number): void {
   if (source === undefined || front?.before === undefined) return;
   justOpened.delete(tabId);
   if (front.before === source) return;
-  void chrome.tabs.update(front.before, { active: true }).catch(error => log("the tab in front could not be put back:", String(error)));
+  front.now = front.before;   // at once: a second tab opened before Chrome says so goes behind the same one
+  void chrome.tabs.update(front.now, { active: true }).catch(error => log("the tab in front could not be put back:", String(error)));
 }
 
 function watchFronts(): void {

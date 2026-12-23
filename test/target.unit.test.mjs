@@ -274,6 +274,18 @@ check("a page the person's tab opens is never adopted", await ownerOf(60) === nu
   check("a tab the AI's click opened goes behind the person's tab", front() === "700" && await ownerOf(702) === "default", front());
   await child(703, 701, ["front", "opened"]);
   check("also when Chrome puts it in front before it says who opened it", front() === "700", front());
+  // Two at once: Chrome is told to bring the person's tab back after the second is already in front.
+  const update = chrome.tabs.update, held = [];
+  chrome.tabs.update = (...args) => new Promise(resolve => held.push(() => resolve(update(...args))));
+  for (const id of [706, 707]) {
+    tabsById.set(id, { id, groupId: -1, windowId: 7, active: false, url: "https://child.test/" });
+    await onCreatedNavigationTarget.emit({ tabId: id, sourceTabId: 701 });
+    await tick();
+    await update(id, { active: true });
+  }
+  chrome.tabs.update = update;
+  for (const go of held) { go(); await tick(); }
+  check("two tabs opened at once both go behind the person's tab", held.length === 2 && front() === "700", `${held.length} ${front()}`);
   await chrome.tabs.update(702, { active: true });
   await tick();
   check("the person can go to it afterwards", front() === "702", front());
@@ -283,7 +295,7 @@ check("a page the person's tab opens is never adopted", await ownerOf(60) === nu
   await chrome.tabs.update(700, { active: true });
   await child(705, 700, ["opened", "front"]);
   check("a tab the person's own page opens stays in front", front() === "705", front());
-  for (const id of [700, 701, 702, 703, 704, 705]) await chrome.tabs.remove(id);
+  for (const id of [700, 701, 702, 703, 704, 705, 706, 707]) await chrome.tabs.remove(id);
   updates.length = 0; removed.length = 0;
 }
 
