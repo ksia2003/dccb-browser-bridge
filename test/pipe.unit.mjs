@@ -84,6 +84,28 @@ function harness() {
 }
 
 {
+  // A tab that does not answer (its page asks whether to leave) does not hold up the work space: the engine gets the others.
+  const { extension, session, call } = harness();
+  const other = { ...extension.tabs.get(11), id: 10 };
+  extension.tabs.set(10, other);
+  const answer = extension.answer;
+  let late;
+  session.onExtensionEvent("chrome.tabs.onCreated", [other]);
+  const send = session.toExtension;
+  session.toExtension = frame => {
+    if (frame.method === "chrome.debugger.attach" && frame.params[0].tabId === 11) late = frame; else send(frame);
+  };
+  const began = Date.now();
+  assert.deepEqual((await call("Target.setDiscoverTargets", { discover: true })).result, {});
+  assert.ok(Date.now() - began < 8_000, "the silent tab is waited for only a few seconds");
+  assert.deepEqual((await call("Target.getTargets", {})).result.targetInfos.map(target => target.targetId), ["T10"]);
+  session.onExtensionResponse(late.id, answer("chrome.debugger.attach", late.params), undefined);
+  await new Promise(resolve => setTimeout(resolve, 20));
+  assert.deepEqual((await call("Target.getTargets", {})).result.targetInfos.map(target => target.targetId), ["T10", "T11"], "it is offered once it answers");
+  console.log("  PASS  a tab that does not answer holds up no other tab of the work space");
+}
+
+{
   // Playwright's auto-attach path still works (unchanged upstream behaviour).
   const { toClient, call } = harness();
   await call("Target.setAutoAttach", { autoAttach: true, flatten: true, waitForDebuggerOnStart: false });

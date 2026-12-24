@@ -20,7 +20,7 @@
 // Puppeteer-style clients such as agent-browser (`enableDiscover`, `getTargets`, `attachToTarget`,
 // targetCreated/targetDestroyed instead of attachedToTarget in discover mode). Focus emulation is
 // set by the extension when it attaches (entrypoints/lib/cdp.ts), not here. Browser.close closes only the tabs
-// the work space was given (`closeOwnTabs`, 2026-11-08).
+// the work space was given (`closeOwnTabs`, 2026-11-08). A tab that does not answer holds up no other (`_attachKnownTabs`, 2026-12-24).
 
 /**
  * Browser-side tab model used by the v2 relay. Owns the mapping between
@@ -53,6 +53,9 @@ export type CDPMessage = {
   result?: any;
   error?: { code?: number; message: string };
 };
+
+/** How long an engine that connects waits for each tab of its work space; it gives up on the whole connection a little later. */
+const TAB_ANSWER_MS = 5_000;
 
 export type SendCommand = (method: string, params: any) => Promise<any>;
 export type SendToCDPClient = (message: CDPMessage) => void;
@@ -144,14 +147,12 @@ export class BrowserModel {
   // Called in response to Playwright's `Target.setAutoAttach` on the root session.
   async enableAutoAttach(): Promise<void> {
     this._autoAttach = true;
-    const tabIds = [...this._knownTabs.keys()];
-    await Promise.all(tabIds.map(tabId => this._attachTab(tabId).catch(logUnhandledError)));
+    await this._attachKnownTabs();
   }
 
   async enableDiscover(): Promise<void> {
     this._discover = true;
-    const tabIds = [...this._knownTabs.keys()];
-    await Promise.all(tabIds.map(tabId => this._attachTab(tabId).catch(logUnhandledError)));
+    await this._attachKnownTabs();
   }
 
   getTargets(): any[] {
@@ -232,6 +233,15 @@ export class BrowserModel {
   }
 
   // ─── Internals ────────────────────────────────────────────────────────
+
+  /** A tab that does not answer (a page asking whether to leave) is left out, so that the work space's others can be used; it is announced if it answers later. */
+  private async _attachKnownTabs(): Promise<void> {
+    await Promise.all([...this._knownTabs.keys()].map(tabId => {
+      let timer: ReturnType<typeof setTimeout>;
+      const silent = new Promise<void>(resolve => { timer = setTimeout(resolve, TAB_ANSWER_MS); });
+      return Promise.race([this._attachTab(tabId).catch(logUnhandledError), silent]).finally(() => clearTimeout(timer));
+    }));
+  }
 
   private async _attachTab(tabId: number): Promise<TabSession> {
     const existing = this._tabSessions.get(tabId);
