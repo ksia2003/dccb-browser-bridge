@@ -28,7 +28,7 @@ globalThis.chrome = {
     onEvent: listeners(), onDetach: debuggerDetach,
     attach(_target, _version, callback) { callback(); },
     detach(target, callback) { detached.push(target.tabId); callback(); },
-    sendCommand(_target, _method, _params, callback) { callback({}); },
+    sendCommand(target, method, _params, callback) { callback(method === "Runtime.evaluate" ? { result: { value: tabs.get(target.tabId)?.written ? 1 : 0 } } : {}); },
     getTargets(callback) { callback([]); },
   },
   storage: {
@@ -76,12 +76,35 @@ await tick(10);
 assert.equal((await blankOf("blank")).length, 2, "the next engine came at once: nothing is taken from under it");
 const loading = await target.createControlledTab("about:blank", "blank");
 tabs.get(loading.id).pendingUrl = "https://slow.test/";
+const written = await target.createControlledTab("about:blank", "blank");
+tabs.get(written.id).written = true;
+detached.length = 0;
 pipe.closeAllPipes();
 await tick(10);
-assert.deepEqual(await blankOf("blank"), [page.id, loading.id], "the blank tab went; a page, and one on its way, stay");
+assert.deepEqual(await blankOf("blank"), [page.id, loading.id, written.id], "the blank tab went; a page, one on its way, and one the AI wrote itself stay");
+assert.ok(detached.includes(written.id), "and the debugger is off the one that was looked into");
 assert.ok(tabs.has(3), "the person's own tab stays");
 await pipe.closeWorkspaceTabs("blank");
 console.log("  PASS  an engine that leaves takes its blank tabs along");
+
+// The engine is gone before Chrome has made its tab: that one goes too.
+const createNow = chrome.tabs.create;
+for (const asked of [false, true]) {
+  if (asked) { await pipe.openPipe("cut", "cut"); await target.createControlledTab("https://kept.test/", "cut"); }
+  let made;
+  chrome.tabs.create = async props => { await new Promise(resolve => { made = resolve; }); return createNow(props); };
+  const work = asked ? pipe.handlePipeCommand({ type: "pipe_command", channel: "cut", id: 9, method: "chrome.tabs.create", params: [{}] }) : pipe.openPipe("cut", "cut");
+  await tick(10);
+  pipe.closePipe("cut");
+  await tick(10);
+  made();
+  await work;
+  await tick(10);
+  chrome.tabs.create = createNow;
+  assert.deepEqual((await target.listDccbTabs("cut")).filter(tab => tab.url === "about:blank"), [], asked ? "a tab the engine asked for" : "the first tab");
+  await pipe.closeWorkspaceTabs("cut");
+}
+console.log("  PASS  a tab that Chrome made after its engine had gone does not stay");
 
 // A page the AI tab opens (its opener is a tab the engine knows) is offered to the engine.
 await pipe.openPipe("c3", "child");

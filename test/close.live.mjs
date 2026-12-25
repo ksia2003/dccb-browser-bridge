@@ -179,6 +179,9 @@ try {
   await count("8. the AI looks with nothing open: a blank tab", 1);
   must("look", "close");   // the engine leaves, as after its 3 idle minutes; nobody asks for the tabs to close
   await count("8. the engine leaves: no blank tab", 0);
+  must("wrote", "--cdp", cdp("default"), "eval", "document.body.textContent = 'a page of the AI'");
+  must("wrote", "close");
+  await count("8. the engine leaves a blank tab it wrote into: it stays", 1);
   must("page", "--cdp", cdp("default"), "open", page("/work?8"));
   must("page", "close");
   await count("8. the engine leaves a page: it stays", 1);

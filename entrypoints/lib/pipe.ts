@@ -152,7 +152,7 @@ export async function openPipe(channel: string, workspaceValue: string): Promise
     let tabs = (await listDccbTabs(workspace)).filter(debuggable);
     // No tab to give back: open one.
     if (tabs.length === 0) tabs = [await createControlledTab("about:blank", workspace)];
-    if (channels.get(channel) !== entry) return; // closed while tabs were being listed or opened: retired
+    if (channels.get(channel) !== entry) { void closeBlankTabs(workspace); return; } // closed while tabs were being listed or opened: retired
     for (const tab of tabs) {
       entry.known.add(tab.id!);
       event(channel, "chrome.tabs.onCreated", [tabForWire(tab)]);
@@ -195,12 +195,19 @@ export function closeAllPipes(): void {
 /**
  * An engine cannot be without a tab: one that only looks (a snapshot after `close`, or after the person closed the AI's tab) makes a
  * blank one. There is nothing in it for the next engine, and to the person it is an empty tab that came by itself (dccb #1018).
+ * Only one seen to be empty goes: an AI can also write its page into a blank tab.
  */
 async function closeBlankTabs(workspace: string): Promise<void> {
+  const taken = () => [...channels.values()].some(entry => entry.workspace === workspace);
   try {
-    const blank = (await listDccbTabs(workspace)).filter(tab => tab.url === "about:blank" && !tab.pendingUrl);
-    if (!blank.length || [...channels.values()].some(entry => entry.workspace === workspace)) return;
-    await letGo(blank);
+    for (const tab of await listDccbTabs(workspace)) {
+      if (tab.url !== "about:blank" || tab.pendingUrl) continue;
+      if (taken()) return;
+      const nodes = await cdp.send<{ result?: { value?: unknown } }>(tab.id!, "Runtime.evaluate", { expression: "document.head.childNodes.length + document.body.childNodes.length", returnByValue: true });
+      if (taken()) return;   // the next engine has the tab by now, and the debugger with it
+      if (nodes.result?.value === 0) await letGo([tab]);
+      else await cdp.detach(tab.id!);
+    }
     onChange();
   } catch (error) { console.log("[bb pipe] a blank tab stayed open:", String(error)); }
 }
@@ -322,6 +329,7 @@ async function run(channelId: string, entry: Channel, method: string, params: un
       const url = (params[0] as { url?: string } | undefined)?.url;
       const tab = await createControlledTab(url || "about:blank", entry.workspace);
       entry.known.add(tab.id!);
+      if (channels.get(channelId) !== entry) void closeBlankTabs(entry.workspace);   // the engine left while Chrome made it
       return tabForWire(tab);
     }
     case "chrome.tabs.remove": {
