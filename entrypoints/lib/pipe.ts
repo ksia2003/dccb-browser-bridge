@@ -198,18 +198,18 @@ export function closeAllPipes(): void {
  * Only one seen to be empty goes: an AI can also write its page into a blank tab.
  */
 async function closeBlankTabs(workspace: string): Promise<void> {
+  // The next engine has the work space by then: its tabs, and the debugger on them, are not ours to take.
   const taken = () => [...channels.values()].some(entry => entry.workspace === workspace);
-  try {
-    for (const tab of await listDccbTabs(workspace)) {
-      if (tab.url !== "about:blank" || tab.pendingUrl) continue;
-      if (taken()) return;
+  for (const tab of await listDccbTabs(workspace)) {
+    if (tab.url !== "about:blank" || tab.pendingUrl) continue;
+    if (taken()) return;
+    try {
       const nodes = await cdp.send<{ result?: { value?: unknown } }>(tab.id!, "Runtime.evaluate", { expression: "document.head.childNodes.length + document.body.childNodes.length", returnByValue: true });
-      if (taken()) return;   // the next engine has the tab by now, and the debugger with it
-      if (nodes.result?.value === 0) await letGo([tab]);
-      else await cdp.detach(tab.id!);
-    }
-    onChange();
-  } catch (error) { console.log("[bb pipe] a blank tab stayed open:", String(error)); }
+      if (nodes.result?.value === 0 && !taken()) await letGo([tab]);
+    } catch (error) { console.log("[bb pipe] a blank tab stayed open:", String(error)); }
+    if (!taken()) await cdp.detach(tab.id!).catch(() => undefined);
+  }
+  onChange();
 }
 
 /** Detach from the tabs a gone engine was attached to, unless another engine still uses them. */

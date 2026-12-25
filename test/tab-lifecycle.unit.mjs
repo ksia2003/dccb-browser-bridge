@@ -28,7 +28,7 @@ globalThis.chrome = {
     onEvent: listeners(), onDetach: debuggerDetach,
     attach(_target, _version, callback) { callback(); },
     detach(target, callback) { detached.push(target.tabId); callback(); },
-    sendCommand(target, method, _params, callback) { callback(method === "Runtime.evaluate" ? { result: { value: tabs.get(target.tabId)?.written ? 1 : 0 } } : {}); },
+    sendCommand(target, method, _params, callback) { if (method === "Runtime.evaluate" && tabs.get(target.tabId)?.moving) { chrome.runtime.lastError = { message: "Inspected target navigated or closed" }; callback(); chrome.runtime.lastError = undefined; return; } callback(method === "Runtime.evaluate" ? { result: { value: tabs.get(target.tabId)?.written ? 1 : 0 } } : {}); },
     getTargets(callback) { callback([]); },
   },
   storage: {
@@ -86,6 +86,18 @@ assert.ok(detached.includes(written.id), "and the debugger is off the one that w
 assert.ok(tabs.has(3), "the person's own tab stays");
 await pipe.closeWorkspaceTabs("blank");
 console.log("  PASS  an engine that leaves takes its blank tabs along");
+
+// One tab that cannot be looked into does not keep the others open, nor the debugging bar.
+const [moving] = [await target.createControlledTab("about:blank", "two"), await target.createControlledTab("about:blank", "two")];
+tabs.get(moving.id).moving = true;
+await pipe.openPipe("t1", "two");
+detached.length = 0;
+pipe.closePipe("t1");
+await tick(10);
+assert.deepEqual(await blankOf("two"), [moving.id]);
+assert.ok(detached.includes(moving.id));
+await pipe.closeWorkspaceTabs("two");
+console.log("  PASS  a blank tab that cannot be looked into stays alone, without the debugger");
 
 // The engine is gone before Chrome has made its tab: that one goes too.
 const createNow = chrome.tabs.create;
