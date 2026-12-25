@@ -4,14 +4,15 @@
  * every step: the AI works in its tabs, a link it clicks opens one more, and `close` (agent-browser
  * close + the extension's close tool, as `pc-browser close`) leaves none of them; ten tasks in a row
  * leave nothing behind; two work spaces closing in turn each close only their own; a tab the person
- * closes stops nothing. Pages come from a local server, so no network is needed.
+ * closes stops nothing; a tab nothing was opened in goes when the engine leaves; a new version from the
+ * store goes in when the AI has nothing open. Pages come from a local server, so no network is needed.
  *
  *   npx wxt build && xvfb-run -a -s "-screen 0 1280x800x24" node test/close.live.mjs [screenshot folder]
  */
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -21,12 +22,14 @@ import { WebSocket } from "ws";
 const root = fileURLToPath(new URL("..", import.meta.url));
 const agentBrowser = process.env.AGENT_BROWSER ?? join(process.env.HOME, ".local/share/dccb/agent-browser/0.41.2/agent-browser");
 const chromium = process.env.CHROMIUM ?? "chromium";
-const extensionDir = join(root, ".output/chrome-mv3");
+const built = join(root, ".output/chrome-mv3");
 const shots = process.argv[2];
-if (!existsSync(join(extensionDir, "manifest.json"))) throw new Error("build the extension first: npx wxt build");
+if (!existsSync(join(built, "manifest.json"))) throw new Error("build the extension first: npx wxt build");
 if (!process.env.DISPLAY) throw new Error("run under an X server (xvfb-run)");
 
 const temp = mkdtempSync(join(tmpdir(), "bb-close-live-"));
+const extensionDir = join(temp, "extension");   // a copy: step 9 puts a newer version there
+cpSync(built, extensionDir, { recursive: true });
 const free = () => new Promise(resolve => { const server = createServer(); server.listen(0, "127.0.0.1", () => { const { port } = server.address(); server.close(() => resolve(port)); }); });
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const children = [];
@@ -77,6 +80,9 @@ try {
   const control = (path, body) => fetch(`http://127.0.0.1:${httpPort}${path}`, { method: body ? "POST" : "GET", headers: { "content-type": "application/json", "x-dccb-relay-secret": secret }, body: body && JSON.stringify(body) }).then(response => response.json());
   const { setup_code: code } = await control("/api/enroll/issue", { person: "live", box_id: "live-box", access_path: "tailnet-direct" });
 
+  // Without developer mode Chromium does not start an unpacked extension again after its restart (one from the store it does).
+  mkdirSync(join(temp, "profile/Default"), { recursive: true });
+  writeFileSync(join(temp, "profile/Default/Preferences"), JSON.stringify({ extensions: { ui: { developer_mode: true } } }));
   const chrome = spawn(chromium, [`--user-data-dir=${join(temp, "profile")}`, "--no-first-run", "--no-default-browser-check", "--password-store=basic", "--window-size=1280,800", `--load-extension=${extensionDir}`, `--remote-debugging-port=${chromePort}`, page("/person")], { stdio: "ignore" });
   children.push(chrome);
   const id = extensionId();
@@ -167,6 +173,31 @@ try {
   rows.push(`7. same name, two conversations: AI tabs ${before.ai.length} -> ${after.ai.length}; their pages: ${urls.join(" ")}`);
   await pcClose("dccb-pc-default", "default");
   await count("7. close", 0);
+
+  // 8. An AI that only looks when nothing is open gets a blank tab; it goes with the engine, a page stays for the next one.
+  must("look", "--cdp", cdp("default"), "tab", "list");
+  await count("8. the AI looks with nothing open: a blank tab", 1);
+  must("look", "close");   // the engine leaves, as after its 3 idle minutes; nobody asks for the tabs to close
+  await count("8. the engine leaves: no blank tab", 0);
+  must("page", "--cdp", cdp("default"), "open", page("/work?8"));
+  must("page", "close");
+  await count("8. the engine leaves a page: it stays", 1);
+
+  // 9. The store has a new version: it waits for the AI's tab, then the extension starts again with it and is back by itself.
+  const browser = async () => (await control("/browsers")).browsers?.[0];
+  const manifest = join(extensionDir, "manifest.json");
+  writeFileSync(manifest, JSON.stringify({ ...JSON.parse(readFileSync(manifest, "utf8")), version: "99.0.0" }));
+  await inWorker(`chrome.runtime.onUpdateAvailable.dispatch({ version: "99.0.0" })`);
+  await sleep(1500);
+  assert.notEqual((await browser())?.version, "99.0.0", "a new version waits for the AI's tab");
+  // Our setup page is open since the start: it is the other thing a restart would close.
+  const targets = await fetch(`http://127.0.0.1:${chromePort}/json/list`).then(r => r.json());
+  for (const page of targets.filter(t => t.type === "page" && t.url.includes("popup.html"))) await fetch(`http://127.0.0.1:${chromePort}/json/close/${page.id}`);
+  assert.ok((await control("/send", { tool: "close", args: { workspace: "default" } })).result);
+  const closedAt = Date.now();
+  for (let i = 0; i < 300 && (await browser())?.version !== "99.0.0"; i++) await sleep(250);
+  assert.equal((await browser())?.version, "99.0.0", "with nothing open the new version is in within its minute, and connected");
+  rows.push(`9. a new version is in and connected ${((Date.now() - closedAt) / 1000).toFixed(0)} s after the AI's last tab closed`);
 
   console.log(rows.join("\n"));
   console.log("ALL CLOSE LIVE CHECKS PASSED");

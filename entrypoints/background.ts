@@ -93,6 +93,7 @@ function installReconnectAlarm(): void {
   });
   chrome.alarms.onAlarm.addListener((alarm) => {
     if (alarm.name !== RECONNECT_ALARM) return;
+    void takeUpdate();
     // Recovery that does not depend on the socket: an expired token with a refresh that keeps failing
     // (the in-worker retry timer dies with the worker), and an off-notice still waiting for the relay.
     if (auth.isEnabled() && auth.accessTokenStale()) void auth.refreshAccessToken();
@@ -106,6 +107,22 @@ function installReconnectAlarm(): void {
       openSocket();
     }
   });
+}
+
+/** The store has sent down a new version, and it is not in yet. A worker that stops forgets this; Chrome puts it in then. */
+let updateWaits = false;
+/**
+ * Puts a new version in once nothing would notice. Chrome does so itself only when this worker stops, and the open socket keeps it
+ * running: a fix lay there until Chrome was closed (dccb #1022). A restart forgets which tabs are the AI's, cuts what is running and
+ * closes our own pages, so it waits for all three. The socket is back within a second.
+ */
+async function takeUpdate(): Promise<void> {
+  const working = () => pipeChannelCount() > 0 || inflightWork.size > 0;
+  if (!updateWaits || working()) return;
+  const [aiTabs, ourPages] = await Promise.all([listAiTabs(), chrome.runtime.getContexts({ contextTypes: ["POPUP", "TAB"] as chrome.runtime.ContextType[] })]);
+  if (aiTabs.length || ourPages.length || working()) return;
+  log("restarting to put the new version in");
+  chrome.runtime.reload();
 }
 
 /** True when the WS is open or mid-handshake (i.e. no reconnect is needed). */
@@ -569,6 +586,7 @@ function installPopupBridge(): void {
 export default defineBackground(() => {
   log("service worker started; tools:", toolNames().join(", "));
   installReconnectAlarm();
+  chrome.runtime.onUpdateAvailable.addListener(() => { updateWaits = true; void takeUpdate(); });
   installDetachListener();
   // Forget the working tab when it closes or its debugger detaches.
   onDetach((tabId) => clearTargetTabIfMatches(tabId));

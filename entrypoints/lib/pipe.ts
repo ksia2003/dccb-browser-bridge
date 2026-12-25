@@ -175,18 +175,34 @@ export function closePipe(channel: string): void {
   const entry = channels.get(channel);
   if (!entry) return;
   channels.delete(channel);
-  // The engine left (pc-browser's 3 idle minutes, a crash, or before `close`). Its tabs stay for the
+  // The engine left (pc-browser's 3 idle minutes, a crash, or before `close`). Its pages stay for the
   // next engine of this work space; nothing closes on a timer (owner 11-08). The debugger lets go so
   // Chrome's "started debugging" bar goes away; the next engine attaches again.
   releaseDebugger(entry);
-  onChange();}
+  void closeBlankTabs(entry.workspace);
+  onChange();
+}
 
 /** The relay socket closed (relay restart, network, service worker): the same as every engine leaving. */
 export function closeAllPipes(): void {
   const entries = [...channels.values()];
   channels.clear();
   for (const entry of entries) releaseDebugger(entry);
+  for (const workspace of new Set(entries.map(entry => entry.workspace))) void closeBlankTabs(workspace);
   onChange();
+}
+
+/**
+ * An engine cannot be without a tab: one that only looks (a snapshot after `close`, or after the person closed the AI's tab) makes a
+ * blank one. There is nothing in it for the next engine, and to the person it is an empty tab that came by itself (dccb #1018).
+ */
+async function closeBlankTabs(workspace: string): Promise<void> {
+  try {
+    const blank = (await listDccbTabs(workspace)).filter(tab => tab.url === "about:blank" && !tab.pendingUrl);
+    if (!blank.length || [...channels.values()].some(entry => entry.workspace === workspace)) return;
+    await letGo(blank);
+    onChange();
+  } catch (error) { console.log("[bb pipe] a blank tab stayed open:", String(error)); }
 }
 
 /** Detach from the tabs a gone engine was attached to, unless another engine still uses them. */

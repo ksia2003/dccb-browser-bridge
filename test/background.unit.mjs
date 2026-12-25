@@ -49,10 +49,14 @@ let createGate = Promise.resolve();
 let onMessage;
 let onAlarm;
 let onNavigationTarget;
+let onUpdateAvailable;
+let openPages = [];
+let reloads = 0;
 const withStub = (object) => new Proxy(object, { get: (target, key) => key in target ? target[key] : stub() });
 globalThis.chrome = new Proxy(Object.fromEntries(Object.entries({
   storage: { local: area(local), session: area(session), onChanged: stub() },
-  runtime: { getManifest: () => ({ version: "6.1.0" }), getURL: (p) => p, onMessage: { addListener(fn) { onMessage = fn; } }, onInstalled: stub(), sendMessage: () => Promise.resolve() },
+  runtime: { getManifest: () => ({ version: "6.1.0" }), getURL: (p) => p, onMessage: { addListener(fn) { onMessage = fn; } }, onInstalled: stub(), sendMessage: () => Promise.resolve(),
+    onUpdateAvailable: { addListener(fn) { onUpdateAvailable = fn; } }, async getContexts() { return openPages; }, reload() { reloads++; } },
   alarms: { create() {}, onAlarm: { addListener(fn) { onAlarm = fn; } } },
   windows: { async getLastFocused() { return { type: "normal", id: 1 }; } },
   tabs: { async create() { createCalls++; await createGate; return { id: 9, windowId: 1, index: 3 }; }, async query() { tabCalls.query++; return tabs; }, async remove(ids) { tabCalls.removed.push(...ids); tabs = tabs.filter(tab => !ids.includes(tab.id)); }, onRemoved: stub(), onUpdated: stub(), onCreated: stub(), onActivated: stub(), onAttached: stub(), onDetached: stub() },
@@ -294,6 +298,32 @@ tenth.open();
 tenth.receive({ ...binding, switched_off_notice: undefined });
 await flush();
 check("a relay that stops advertising (an older one after a rollback) clears what was remembered", local.get("v8BrowserBridgeRelayNotice") === null);
+
+// 11. A new version sent down by the store goes in as soon as nothing of ours would be cut or forgotten.
+tenth.receive(binding);
+await flush();
+const minute = async () => { onAlarm({ name: "bb-reconnect" }); await flush(); };
+await minute();
+check("without a new version nothing restarts", reloads === 0);
+tabs = [{ id: 5, windowId: 1, url: "https://ai.test/" }];
+session.set("v8TabWorkspaces", { 5: "default" });
+register("slow11", () => new Promise(resolve => { release = resolve; }));
+tenth.receive({ type: "tool_request", id: "t11", tool: "slow11", args: {} });
+await flush();
+onUpdateAvailable({ version: "9.9.9" });
+await flush();
+check("a new version waits while the AI works", reloads === 0);
+release("done");
+await flush();
+await minute();
+check("... and while a tab of the AI is open", reloads === 0);
+tabs = [];
+openPages = [{ contextType: "POPUP" }];
+await minute();
+check("... and while the person has our popup or setup page open", reloads === 0);
+openPages = [];
+await minute();
+check("then it goes in, within a minute", reloads === 1);
 
 console.log = realLog;
 console.log(`\n${passed} passed, ${failed} failed`);

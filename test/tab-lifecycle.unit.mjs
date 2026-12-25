@@ -1,6 +1,6 @@
 /**
- * lib/pipe.ts + lib/target.ts (6.2.0): an engine that leaves keeps its tabs (and lets go of the
- * debugger, so Chrome's debugging bar goes away); the next engine gets them back; `close` closes every
+ * lib/pipe.ts + lib/target.ts (6.2.0): an engine that leaves keeps its pages (and lets go of the
+ * debugger, so Chrome's debugging bar goes away) and leaves no blank tab; the next engine gets them back; `close` closes every
  * tab the AI opened for the work space. Nothing about the person: closing an AI tab or pressing Cancel
  * on the debugging bar stops nothing beyond that tab or that attachment.
  */
@@ -49,6 +49,7 @@ await pipe.openPipe("c1", "default");
 const [first] = await target.listDccbTabs("default");
 assert.ok(first && tabs.get(first.id).active === false, "the engine gets a background AI tab");
 await pipe.handlePipeCommand({ type: "pipe_command", channel: "c1", id: 1, method: "chrome.debugger.attach", params: [{ tabId: first.id }] });
+tabs.get(first.id).url = "https://page.test/";
 pipe.closePipe("c1");
 await tick(10);
 assert.ok(tabs.has(first.id), "an engine that leaves keeps its tab");
@@ -63,6 +64,24 @@ assert.deepEqual((await pipe.closeWorkspaceTabs("default")).sort(), [first.id, s
 assert.ok(!tabs.has(first.id) && !tabs.has(second.id) && tabs.has(3), "the person's own tab stays");
 assert.deepEqual(await target.listDccbTabs("default"), []);
 console.log("  PASS  close closes every AI tab of the work space, the one in front too");
+
+// A tab the AI never used is blank: it goes with the engine, unless another engine has the work space by then.
+const blankOf = async workspace => (await target.listDccbTabs(workspace)).map(tab => tab.id);
+await pipe.openPipe("b1", "blank");
+const page = await target.createControlledTab("https://kept.test/", "blank");
+assert.equal((await blankOf("blank")).length, 2);
+pipe.closePipe("b1");
+await pipe.openPipe("b2", "blank");
+await tick(10);
+assert.equal((await blankOf("blank")).length, 2, "the next engine came at once: nothing is taken from under it");
+const loading = await target.createControlledTab("about:blank", "blank");
+tabs.get(loading.id).pendingUrl = "https://slow.test/";
+pipe.closeAllPipes();
+await tick(10);
+assert.deepEqual(await blankOf("blank"), [page.id, loading.id], "the blank tab went; a page, and one on its way, stay");
+assert.ok(tabs.has(3), "the person's own tab stays");
+await pipe.closeWorkspaceTabs("blank");
+console.log("  PASS  an engine that leaves takes its blank tabs along");
 
 // A page the AI tab opens (its opener is a tab the engine knows) is offered to the engine.
 await pipe.openPipe("c3", "child");
