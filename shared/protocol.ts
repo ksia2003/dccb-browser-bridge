@@ -99,7 +99,7 @@ export interface LatestExtensionVersion {
 }
 
 /**
- * Extension → relay (6.3.0), after binding and at each change: whether this Chrome asks the person before an AI uses it. The relay only
+ * Extension → relay (6.3.0), after binding and at each change (a new socket says it in its URL too, `asks=1`): whether this Chrome asks the person before an AI uses it. The relay only
  * tells callers so (`asks` in /browsers), who then send `enter` first; the extension itself refuses who did not. An older relay ignores it.
  */
 export interface ExtensionDoor {

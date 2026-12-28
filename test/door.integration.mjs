@@ -37,7 +37,7 @@ try {
   socket.on("message", data => got.push(JSON.parse(String(data))));
   const tell = message => socket.send(JSON.stringify(message));
   tell({ type: "extension_hello", version: "6.3.0" });
-  const listed = async () => (await call("/browsers")).browsers?.[0];
+  const listed = async () => (await call("/browsers")).browsers?.find(browser => browser.id === "laptop");
   assert.equal("asks" in await until("listed", listed), false);
   tell({ type: "extension_door", asks: true });
   await until("a Chrome that asks first says so in /browsers", async () => (await listed()).asks === true);
@@ -56,6 +56,13 @@ try {
   assert.equal(await gone, "gone");
   await until("the Chrome is told that nobody waits", () => got.some(message => message.type === "tool_cancel" && message.id === second.id));
   console.log("  PASS  a caller that goes away takes its question with it");
+
+  // A Chrome that connects says it with the connection: a command that waited for it goes out as soon as it is listed.
+  const early = new WebSocket(`ws://127.0.0.1:${wsPort}/ws?id=desk&name=Desk&asks=1`, { headers: { Origin: "chrome-extension://abcdefghijklmnopabcdefghijklmnop" } });
+  await new Promise(resolve => early.once("open", resolve));
+  assert.equal((await until("listed", async () => (await call("/browsers")).browsers?.find(browser => browser.id === "desk"))).asks, true);
+  early.close();
+  console.log("  PASS  a Chrome that asks is listed so from its first moment");
 
   tell({ type: "extension_door", asks: false });
   await until("everything allowed again", async () => !("asks" in await listed()));

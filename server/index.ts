@@ -102,7 +102,7 @@ interface ConnectedBrowser {
   name: string;
   connectedAt: string;
   version: string | null;
-  /** This Chrome asks the person before an AI uses it (its `extension_door`): callers send the tool `enter` first. */
+  /** This Chrome asks the person before an AI uses it (`asks` of its socket's URL, then its `extension_door`): callers send the tool `enter` first. */
   asks?: boolean;
   /** Set when the extension said the person switched it off; the socket is about to close. */
   switchedOffAt?: string;
@@ -492,6 +492,7 @@ function handleConnection(
     name,
     connectedAt: new Date().toISOString(),
     version: null,
+    asks: new URL(req.url || "/", "http://relay").searchParams.get("asks") === "1",
     ...(from && from !== "127.0.0.1" && from !== "::1" ? { address: from } : {}),
   };
   browsers.set(id, entry);

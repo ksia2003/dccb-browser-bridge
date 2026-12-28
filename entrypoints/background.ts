@@ -20,7 +20,7 @@ import { abortAllFetches } from "./lib/tools/fetch";
 import { clearTargetTabIfMatches, focusPopupTarget, installNewTabAdopter, pendingAdoptions, stopAiWork, resumeAiWork, installTabWatch, LAST_WORKSPACE_KEY, listAiTabs, migrateFromTabGroups, ownerOf, removeAiTabs, popupTarget, setAiTabGroupingEnabled, setLastWorkspace } from "./lib/target";
 import * as auth from "./lib/v8-auth";
 import type { ConnectionIssue } from "./lib/v8-auth";
-import { answerDoor, closeDoor, doorView, focusQuestion, forgetChannel, installDoor, leaveDoor, setDoorMode, tidyQuestions, type DoorAnswer, type DoorMode } from "./lib/door";
+import { answerDoor, asksFirst, closeDoor, doorView, focusQuestion, forgetChannel, installDoor, leaveDoor, setDoorMode, tidyQuestions, type DoorAnswer, type DoorMode } from "./lib/door";
 import { badgeFor, updateAvailable } from "./lib/badge";
 import { heartbeatTick, type HeartbeatState } from "./lib/heartbeat";
 import "./lib/tools"; // side-effect: registers the tools into the registry
@@ -170,7 +170,8 @@ function openSocket(): void {
     log("openSocket: profile bearer is not available yet");
     return;
   }
-  const url = auth.wsUrl();
+  // Said with the connection itself: a command that waited for this Chrome goes out as soon as the relay lists it.
+  const url = auth.wsUrl(asksFirst());
   if (!url) return;
 
   auth.markConnecting();
@@ -652,7 +653,7 @@ export default defineBackground(() => {
   // Once, on the first start of 6.0.0 (guarded by a stored flag): leave 1.2.x's tab group behind.
   void migrateFromTabGroups().catch(error => log("migration failed", String(error)));
 
-  void chrome.storage.local.get([LAST_WORKSPACE_KEY]).then(stored => {
+  void Promise.all([chrome.storage.local.get([LAST_WORKSPACE_KEY]), doorView()]).then(([stored]) => {
     if (stored[LAST_WORKSPACE_KEY] !== undefined) {
       try { setLastWorkspace(stored[LAST_WORKSPACE_KEY]); } catch { /* stale workspace storage is ignored */ }
     }

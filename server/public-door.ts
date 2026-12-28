@@ -359,6 +359,7 @@ function bridgeToHome(browser: WebSocket, route: PublicDoorRoute, bearer: string
   const browserName = incomingUrl.searchParams.get("name");
   if (browserId) homeUrl.searchParams.set("id", browserId);
   if (browserName) homeUrl.searchParams.set("name", browserName);
+  if (incomingUrl.searchParams.get("asks") === "1") homeUrl.searchParams.set("asks", "1");
   // The notice-only connection (a switched-off Chrome telling HOME so) is relayed as such: it takes no
   // admission and activates no login.
   // Only the dedicated /notice path is the notice connection; HOME gets /notice too, so a HOME that

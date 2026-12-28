@@ -109,7 +109,7 @@ check("closing the window is a no", asked.entered === false && (await door.doorV
 // The command was stopped.
 asked = come(door, A); await settle();
 await door.leaveDoor(asked.request); await settle();
-check("a stopped command takes its question away", windows.size === 0 && (await door.doorView()).questions.length === 0);
+check("a stopped command takes its question away and holds nothing up", asked.entered === false && windows.size === 0 && (await door.doorView()).questions.length === 0);
 
 // A new worker, Chrome still open: who was let in stays in; the question outlives the worker.
 asked = come(door, A); await settle(); await door.answerDoor("111", "once"); await settle();
@@ -131,6 +131,14 @@ asked = come(door, A); await settle(); door.forgetWaiting(); await door.tidyQues
 check("one whose command came back stays", windows.size === 1);
 await door.answerDoor("111", "once"); await settle();
 check("and its answer reaches the command", back.entered === true);
+
+clock += HOUR + 1;
+asked = come(door, A); await settle(); door.forgetWaiting(); await door.answerDoor("111", "no"); await settle();
+const returned = come(door, A), later = opened.length; await settle();
+check("a no given while the relay was gone is what the returning command hears", returned.entered === false && opened.length === later);
+asked = come(door, A); await settle();
+check("the next one is asked as usual", asked.entered === undefined && opened.length === later + 1);
+await door.answerDoor("111", "no"); await settle();
 
 // Chrome closed and started again: only the list is left. A night's schedule in it is not asked.
 session.clear(); windows.clear();

@@ -24,10 +24,12 @@ const NOW_KEY = "v8BrowserBridgeDoorNow";
 export const ALLOWED_IDLE_MS = 60 * 60_000;
 /** A use is written down at most this often: the worker's memory has the exact time. */
 const SAVE_USE_MS = 60_000;
+/** A no given while the relay was gone is kept this long for the command that comes back to ask again. */
+const REFUSED_KEPT_MS = 60_000;
 const NAME_CHARS = 100;
 
 let kept: { mode: DoorMode; always: Channel[] } = { mode: "open", always: [] };
-let now: { used: Record<string, number>; rooms: Record<string, Channel>; questions: Question[]; window: number | null } = { used: {}, rooms: {}, questions: [], window: null };
+let now: { used: Record<string, number>; rooms: Record<string, Channel>; questions: Question[]; window: number | null; refused?: { id: string; at: number } } = { used: {}, rooms: {}, questions: [], window: null };
 /** The `enter` requests that wait for an answer, by request id. */
 const waiting = new Map<string, { channel: string; answer: (entered: boolean) => void }>();
 let changed: () => void = () => {};
@@ -53,6 +55,9 @@ export function installDoor(onChange: () => void): void {
     if (asked) await answerDoor(asked.id, "no"); else await saveNow();
   }));
 }
+
+/** Whether the person is asked first, for a new connection to say so at once (only after `doorView` has read it). */
+export const asksFirst = (): boolean => kept.mode === "ask";
 
 export async function doorView(): Promise<DoorView> {
   await load();
@@ -91,6 +96,9 @@ export async function enter(args: Record<string, unknown>, request: string): Pro
     await saveNow();
     return { entered: true };
   }
+  const refused = now.refused?.id === channel.id && Date.now() - now.refused.at < REFUSED_KEPT_MS;
+  if (now.refused?.id === channel.id) delete now.refused;
+  if (refused) { await saveNow(); return { entered: false }; }
   const entered = new Promise<boolean>(answer => waiting.set(request, { channel: channel.id, answer }));
   const open = now.questions.find(one => one.id === channel.id);
   if (!open) now.questions.push({ ...channel, site: siteOf(args.url), workspaces: [workspace] });
@@ -108,7 +116,10 @@ export async function enter(args: Record<string, unknown>, request: string): Pro
 /** The command that waited was stopped: with nobody left to let in, its question goes. */
 export async function leaveDoor(request: string): Promise<void> {
   const one = waiting.get(request);
-  if (!one || !waiting.delete(request) || [...waiting.values()].some(other => other.channel === one.channel)) return;
+  if (!one) return;
+  waiting.delete(request);
+  one.answer(false);   // nobody reads it: the request is over for the worker as well
+  if ([...waiting.values()].some(other => other.channel === one.channel)) return;
   await close(question => question.id === one.channel, false);
 }
 
@@ -135,7 +146,7 @@ export async function answerDoor(id: string, how: DoorAnswer): Promise<void> {
   if (how !== "no") {
     now.used[id] = Date.now();
     for (const workspace of asked.workspaces) now.rooms[workspace] = { id, name: asked.name };
-  }
+  } else if (![...waiting.values()].some(one => one.channel === id)) now.refused = { id, at: Date.now() };
   if (how === "always" && !kept.always.some(one => one.id === id)) { kept.always.push({ id, name: asked.name }); await keep(); }
   await close(question => question === asked, how !== "no");
 }

@@ -143,11 +143,12 @@ export function bearerSubprotocol(): string | null {
   return profile?.accessToken ? `${WS_BEARER_SUBPROTOCOL_PREFIX}${profile.accessToken}` : null;
 }
 
-export function wsUrl(): string | null {
+export function wsUrl(asks = false): string | null {
   if (!profile) return null;
   const url = new URL(profile.wsEndpoint);
   url.searchParams.set("id", profile.browserId);
   url.searchParams.set("name", deviceName);
+  if (asks) url.searchParams.set("asks", "1");
   return url.toString();
 }
 
