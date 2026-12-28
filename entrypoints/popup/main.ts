@@ -107,7 +107,9 @@ function render(s: PopupSnapshot): void {
     button.disabled = pending;
   }
   byId("door-hint").textContent = { open: "묻지 않고 씁니다", ask: "AI가 쓰려고 하면 이 Chrome에 창을 띄워 묻습니다", off: "AI 탭을 모두 닫고 연결을 끊었습니다" }[chosen];
-  byId("always").hidden = chosen !== "ask" || !s.door.always.length;
+  // (While it connects, why it does not takes the room.)
+  byId("always").hidden = chosen !== "ask" || s.state !== "connected" || !s.door.always.length;
+  byId("status").classList.toggle("tight", !byId("always").hidden);
   byId("always-list").replaceChildren(...s.door.always.map(channel => {
     const line = document.createElement("div"), name = document.createElement("b"), remove = document.createElement("button");
     line.className = "ch";

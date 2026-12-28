@@ -4,7 +4,7 @@ Chrome 웹스토어 개발자 대시보드(https://chrome.google.com/webstore/de
 
 ## 패키지
 - 업로드 파일: GitHub 릴리스의 `dccb-browser-bridge-<판>-store.zip`. `BB_STORE_BUILD=1 npm run package`로 만든 것이며 manifest에 `key`가 없습니다(스토어가 확장 ID를 정함).
-- 스크린샷(1280x800): `store/screenshot-1-working.png`, `store/screenshot-2-states.png`, `store/screenshot-3-dark.png`. `scripts/store-screenshots.mjs`로 다시 만듭니다.
+- 스크린샷(1280x800): `store/screenshot-1-working.png`, `store/screenshot-2-states.png`, `store/screenshot-3-dark.png`, `store/screenshot-4-ask.png`. `scripts/store-screenshots.mjs`로 다시 만듭니다.
 - 작은 프로모션 타일(440x280): `store/promo-small-440x280.png`.
 
 ## 스토어 등록정보

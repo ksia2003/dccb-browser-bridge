@@ -39,14 +39,14 @@ shot.convert("RGB").save(out / "screenshot-1-working.png")
 # 2. The three states a person ever sees.
 canvas = Image.new("RGBA", (1280, 800), (241, 243, 244, 255))
 draw = ImageDraw.Draw(canvas)
-text(draw, (640, 92), "내 서버의 AI가 내 Chrome에서 일합니다", 40, True, (22, 24, 29), "mm")
-text(draw, (640, 146), "주소와 코드만 넣으면 연결 끝. AI는 뒤쪽 탭에서 일하고, 내 탭은 건드리지 않습니다.", 22, False, (92, 99, 112), "mm")
+text(draw, (640, 72), "내 서버의 AI가 내 Chrome에서 일합니다", 40, True, (22, 24, 29), "mm")
+text(draw, (640, 124), "주소와 코드만 넣으면 연결 끝. AI는 뒤쪽 탭에서 일하고, 내 탭은 건드리지 않습니다.", 22, False, (92, 99, 112), "mm")
 names = [("setup", "① 처음 한 번 연결"), ("connected", "② 평소"), ("working", "③ AI가 작업 중")]
 x = 640 - (3 * 320 + 2 * 40) // 2
 for name, label in names:
     image = popup(name)
-    with_shadow(canvas, image, x, 210)
-    text(draw, (x + 160, 210 + image.height + 34), label, 20, True, (60, 64, 67), "mm")
+    with_shadow(canvas, image, x, 170)
+    text(draw, (x + 160, 170 + image.height + 32), label, 20, True, (60, 64, 67), "mm")
     x += 360
 canvas.convert("RGB").save(out / "screenshot-2-states.png")
 
@@ -60,3 +60,13 @@ for name in ("connected-dark", "working-dark"):
     with_shadow(canvas, popup(name), x, 220)
     x += 380
 canvas.convert("RGB").save(out / "screenshot-3-dark.png")
+
+# 4. Asked first: the choice, and the question it brings up.
+canvas = Image.new("RGBA", (1280, 800), (241, 243, 244, 255))
+draw = ImageDraw.Draw(canvas)
+text(draw, (640, 72), "들어오기 전에 묻게 할 수도 있습니다", 40, True, (22, 24, 29), "mm")
+text(draw, (640, 124), "한 번 허락한 채널은 1시간 넘게 쉬었다가 쓸 때만 다시 묻습니다.", 22, False, (92, 99, 112), "mm")
+x = 640 - (320 + 60 + 380) // 2
+with_shadow(canvas, popup("ask"), x, 170)
+with_shadow(canvas, popup("question", 380), x + 380, 170)
+canvas.convert("RGB").save(out / "screenshot-4-ask.png")

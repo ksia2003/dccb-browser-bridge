@@ -163,7 +163,20 @@ try {
   await press(window, "always");
   assert.equal(await asked, true);
   await until("the channel is on the list in the popup", () => inPopup(`document.getElementById("always-list").textContent.includes("#주식")`));
+  // The tallest it gets: an AI at work, and more channels on the list than it shows at once. Chrome shows 600px of a popup.
+  for (const [channel, name] of [["444", "#메일-정리"], ["555", "#뉴스"]]) {
+    const more = enter(channel, name);
+    await press((await until("one more is asked", async () => { const found = await questions(); return found.length && found; }))[0], "always");
+    assert.equal(await more, true);
+    await until("the window closed", async () => !(await questions()).length);
+  }
+  must("tall", "--cdp", cdp("default"), "open", page("/work"));
+  await until("the popup shows the AI at work", () => inPopup(`document.getElementById("title").textContent === "AI가 작업 중" && !document.getElementById("card").hidden`));
+  const tall = await inPopup("Math.ceil(document.body.getBoundingClientRect().height)");
+  assert.ok(tall <= 600, `the popup is ${tall}px high`);
   await seen(popup, "popup");
+  must("tall", "close");
+  await control("/send", { tool: "close", args: { workspace: "default" } });
   passed("the relay started again: the command comes back to the same window; `계속 허락` puts the channel on the list");
 
   const stopped = new AbortController();

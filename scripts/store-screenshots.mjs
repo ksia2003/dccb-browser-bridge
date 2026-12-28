@@ -84,14 +84,16 @@ try {
     ws.on("open", () => resolve({ call, close: () => ws.close() }));
     ws.on("error", reject);
   });
-  const popupShot = async (name, { dark = false } = {}) => {
-    const page = await fetch(`http://127.0.0.1:${chromePort}/json/new?chrome-extension://${id}/popup.html`, { method: "PUT" }).then(r => r.json());
+  const popupShot = async (name, { dark = false, html = "popup.html", width = 320 } = {}) => {
+    const page = await fetch(`http://127.0.0.1:${chromePort}/json/new?chrome-extension://${id}/${html}`, { method: "PUT" }).then(r => r.json());
     const session = await connect(page.webSocketDebuggerUrl);
     await session.call("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: dark ? "dark" : "light" }] });
-    await session.call("Emulation.setDeviceMetricsOverride", { width: 320, height: 600, deviceScaleFactor: 2, mobile: false });
+    await session.call("Emulation.setDeviceMetricsOverride", { width, height: 600, deviceScaleFactor: 2, mobile: false });
     await sleep(1200);
     const { result: height } = await session.call("Runtime.evaluate", { expression: "Math.ceil(document.body.getBoundingClientRect().height)", returnByValue: true });
-    const shot = await session.call("Page.captureScreenshot", { format: "png", clip: { x: 0, y: 0, width: 320, height: height.value, scale: 1 } });
+    console.log(`${name}: ${height.value}px`);
+    if (height.value > 600) throw new Error(`${name} is taller than Chrome's popup can be`);
+    const shot = await session.call("Page.captureScreenshot", { format: "png", clip: { x: 0, y: 0, width, height: height.value, scale: 1 } });
     writeFileSync(join(outDir, `popup-${name}.png`), Buffer.from(shot.data, "base64"));
     session.close();
     await fetch(`http://127.0.0.1:${chromePort}/json/close/${page.id}`);
@@ -136,6 +138,23 @@ try {
   execFileSync("import", ["-window", "root", "-crop", "1280x800+0+0", join(temp, "window.png")]);
   await popupShot("working");
   await popupShot("working-dark", { dark: true });
+
+  // ④ Asked first: one channel allowed for good, another one at the door.
+  const door = await fetch(`http://127.0.0.1:${chromePort}/json/new?chrome-extension://${id}/popup.html`, { method: "PUT" }).then(r => r.json());
+  await sleep(800);
+  const tell = message => evaluate(door.webSocketDebuggerUrl, `chrome.runtime.sendMessage(${JSON.stringify(message)}).then(() => 1)`);
+  const enter = (channel, name, url) => void control("/send", { tool: "enter", args: { workspace: channel, channel, name, url } }).catch(() => undefined);
+  await tell({ type: "setDoor", mode: "ask" });
+  enter("1", "#주식-아침", "https://ko.wikipedia.org/");
+  await sleep(800);
+  await tell({ type: "answerDoor", channel: "1", answer: "always" });
+  enter("3", "#메일-정리", "https://ko.wikipedia.org/");
+  await sleep(800);
+  await tell({ type: "answerDoor", channel: "3", answer: "always" });
+  await popupShot("ask");
+  enter("2", "#자료-찾기", "https://ko.wikipedia.org/");
+  await sleep(800);
+  await popupShot("question", { html: "ask.html", width: 380 });
   execFileSync("python3", [join(root, "scripts/store-compose.py"), outDir, join(temp, "window.png")]);
   console.log(`wrote ${outDir}/popup-*.png and screenshot-*.png`);
 } finally {
