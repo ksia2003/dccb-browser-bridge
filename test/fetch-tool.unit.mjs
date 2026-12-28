@@ -2,7 +2,8 @@
 import assert from "node:assert/strict";
 // cdp.ts registers chrome.* listeners at import; the fetch tool needs none of them.
 const listener = { addListener() {} };
-globalThis.chrome = { tabs: { onRemoved: listener, onReplaced: listener }, debugger: { onDetach: listener, onEvent: listener } };
+const nothing = { get: async () => ({}) };   // the door (lib/door.ts): everything allowed
+globalThis.chrome = { storage: { local: nothing, session: nothing }, tabs: { onRemoved: listener, onReplaced: listener }, debugger: { onDetach: listener, onEvent: listener } };
 const { dispatch } = await import("../entrypoints/lib/registry.ts");
 
 await import("../entrypoints/lib/tools/fetch.ts");

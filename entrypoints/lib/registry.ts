@@ -1,7 +1,7 @@
 /**
  * DCCB Browser Bridge — tool registry + dispatcher for the few tools the extension itself serves
  * (6.0.0): `fetch` (a request with the person's cookies, no tab), `close` (the AI is done with a work
- * space) and `extension` (version / reload). Page work goes through the pipe (lib/pipe.ts); anything
+ * space), `enter` (may a channel use this Chrome) and `extension` (version / reload). Page work goes through the pipe (lib/pipe.ts); anything
  * for the person goes through chat.
  *
  * `dispatch` runs the tool and normalises the outcome into a `ToolResponse` ({result} or
@@ -11,7 +11,8 @@ import type { ToolRequest, ToolResponse } from "../../shared/protocol";
 import { normalizeWorkspace, setLastWorkspace } from "./target";
 
 export type ToolArgs = Record<string, unknown>;
-export type ToolHandler = (args: ToolArgs) => Promise<unknown>;
+/** `request` is the id of the request, for a tool that waits and may be cancelled (`tool_cancel`). */
+export type ToolHandler = (args: ToolArgs, request: string) => Promise<unknown>;
 
 const registry = new Map<string, ToolHandler>();
 
@@ -40,7 +41,7 @@ export async function dispatch(req: ToolRequest): Promise<ToolResponse> {
     const workspace = normalizeWorkspace(args.workspace);
     setLastWorkspace(workspace);
     args.workspace = workspace;
-    return { id: req.id, type: "tool_response", result: await handler(args) };
+    return { id: req.id, type: "tool_response", result: await handler(args, req.id) };
   } catch (e) {
     return { id: req.id, type: "tool_response", error: e instanceof Error ? e.message : String(e) };
   }

@@ -6,6 +6,7 @@
  * response bytes as base64. The public DCCB fetch CLI is a thin /send client.
  */
 import { register, type ToolArgs } from "../registry";
+import { refusalFor } from "../door";
 
 function requestHeaders(value: unknown): Headers {
   const headers = new Headers();
@@ -51,6 +52,8 @@ async function readResponseBody(response: Response): Promise<Uint8Array> {
 }
 
 async function fetchFromChrome(args: ToolArgs): Promise<unknown> {
+  const refused = await refusalFor(args.workspace);
+  if (refused) throw new Error(`fetch: ${refused}`);
   if (typeof args.url !== "string" || args.url.trim().length === 0) {
     throw new Error("fetch: 'url' (string) is required");
   }

@@ -1,6 +1,7 @@
 import { parsePairing } from "../lib/pairing";
 import { updateAvailable } from "../lib/badge";
 import { describeConnecting } from "../lib/connection-detail";
+import type { DoorView } from "../lib/door";
 
 /** What the service worker sends (background.ts popupSnapshot). */
 interface PopupSnapshot {
@@ -15,13 +16,16 @@ interface PopupSnapshot {
   retryReason: "unreachable" | "dropped" | "silent" | null;
   outageStartedAt: number | null;
   working: boolean;
+  door: DoorView;
   page: { title: string; url: string; favIconUrl: string | null } | null;
   siteAccess: boolean;
 }
 type Request =
-  | { type: "getState" | "focusTarget" | "reset" | "cancelSetup" }
+  | { type: "getState" | "focusTarget" | "focusQuestion" | "reset" | "cancelSetup" }
   | { type: "setup" | "reconnect"; address: string; code: string }
   | { type: "setEnabled"; enabled: boolean }
+  | { type: "setDoor"; mode: "open" | "ask" }
+  | { type: "forgetChannel"; channel: string }
   | { type: "setDeviceName"; name: string };
 
 // A Web Store install carries update_url and Chrome updates it by itself; an unpacked copy does not.
@@ -33,6 +37,7 @@ const code = byId<HTMLInputElement>("code");
 const welcome = new URLSearchParams(location.search).has("welcome");
 if (welcome) document.documentElement.classList.add("page");
 const deviceName = byId<HTMLInputElement>("device-name");
+const doorButtons = [...document.querySelectorAll<HTMLButtonElement>("#door button")];
 const menu = byId("menu");
 const more = byId<HTMLButtonElement>("more");
 let pending = false;
@@ -80,9 +85,9 @@ function render(s: PopupSnapshot): void {
 
   const off = s.state === "off";
   renderDetail(s);
-  const look = off ? { cls: "off", icon: "#pause", title: "꺼 둠", desc: "AI가 이 Chrome을 쓰지 않습니다.\n켜면 바로 다시 연결됩니다." }
+  const look = off ? { cls: "off", icon: "#pause", title: "꺼 둠", desc: "AI가 이 Chrome을 쓰지 않습니다.\n다른 것을 고르면 바로 다시 연결됩니다." }
     : s.working ? { cls: "busy", icon: "#spark", title: "AI가 작업 중", desc: "내 탭은 그대로 둡니다." }
-    : s.state === "connected" ? { cls: "ok", icon: "#check", title: "연결됨", desc: "AI가 필요할 때 뒤쪽 탭에서 일합니다.\n내 탭은 건드리지 않습니다." }
+    : s.state === "connected" ? { cls: "ok", icon: "#check", title: "연결됨", desc: s.door.mode === "ask" ? "AI가 들어오려면 내가 허락해야 합니다.\n내 탭은 건드리지 않습니다." : "AI가 필요할 때 뒤쪽 탭에서 일합니다.\n내 탭은 건드리지 않습니다." }
     : { cls: "idle", icon: "#sync", title: "", desc: "" };
   if (look.cls === "idle") {
     const detail = describeConnecting({ lastConnectedAt: s.lastConnectedAt, outageStartedAt: s.outageStartedAt, nextRetryAt: s.nextRetryAt, retryReason: s.retryReason, now: Date.now() });
@@ -95,18 +100,34 @@ function render(s: PopupSnapshot): void {
   byId("desc").innerText = look.desc;
   byId("dev-dot").className = `dot ${setup ? "idle" : look.cls}`;
 
-  // The settings box: the person's switch (its small text says what turning it off does right now).
-  const toggle = byId<HTMLButtonElement>("switch");
-  toggle.setAttribute("aria-checked", String(!off));
-  toggle.disabled = pending;
-  // Off closes the AI's tabs whether or not it is working now (owner's decision), so the hint says that.
-  byId("switch-hint").textContent = off ? "켜면 바로 다시 연결됩니다"
-    : "끄면 AI가 일하는 중이든 아니든 AI 탭이 모두 닫히고 연결이 끊깁니다";
+  // The settings box: the person's choice, with what the chosen one means under it.
+  const chosen = off ? "off" : s.door.mode;
+  for (const button of doorButtons) {
+    button.setAttribute("aria-checked", String(button.dataset.door === chosen));
+    button.disabled = pending;
+  }
+  byId("door-hint").textContent = { open: "묻지 않고 씁니다", ask: "AI가 쓰려고 하면 이 Chrome에 창을 띄워 묻습니다", off: "AI 탭을 모두 닫고 연결을 끊었습니다" }[chosen];
+  byId("always").hidden = chosen !== "ask" || !s.door.always.length;
+  byId("always-list").replaceChildren(...s.door.always.map(channel => {
+    const line = document.createElement("div"), name = document.createElement("b"), remove = document.createElement("button");
+    line.className = "ch";
+    name.textContent = channel.name || channel.id || "채널 밖에서 도는 일";
+    remove.type = "button";
+    remove.textContent = "빼기";
+    remove.addEventListener("click", () => void ask({ type: "forgetChannel", channel: channel.id }));
+    line.append(name, remove);
+    return line;
+  }));
 
-  // The AI's page: the one it is on while it works, or the one it left open for the person.
-  const card = byId<HTMLButtonElement>("card");
-  card.hidden = setup || off || !s.page;
-  if (!setup && !off && s.page) {
+  // A question that waits for the person comes before the AI's page: the one it is on while it works, or the one it left open.
+  const card = byId<HTMLButtonElement>("card"), question = s.door.questions[0];
+  card.hidden = setup || off || (!s.page && !question);
+  if (!setup && !off && question) {
+    byId("page-label").textContent = "허락을 기다리는 중 · 누르면 창이 앞으로";
+    byId("page-title").textContent = question.name || question.id || "채널 밖에서 도는 일";
+    byId("page-host").textContent = question.site ?? "";
+    byId("fav").textContent = "?";
+  } else if (!setup && !off && s.page) {
     byId("page-label").textContent = s.working ? "지금 보는 페이지 · 누르면 이동" : "AI가 열어 둔 페이지 · 누르면 이동";
     byId("page-title").textContent = s.page.title || host(s.page.url);
     byId("page-host").textContent = host(s.page.url);
@@ -204,11 +225,13 @@ byId("cancel").addEventListener("click", () => {
   reconnecting = false;
   if (last) render(last);
 });
-byId("switch").addEventListener("click", () => {
-  if (!last || pending) return;
+for (const button of doorButtons) button.addEventListener("click", () => {
+  if (!last || pending || button.getAttribute("aria-checked") === "true") return;
+  const mode = button.dataset.door;
   pending = true;
-  byId<HTMLButtonElement>("switch").disabled = true;
-  void ask({ type: "setEnabled", enabled: last.state === "off" }).finally(() => { pending = false; byId<HTMLButtonElement>("switch").disabled = false; });
+  for (const one of doorButtons) one.disabled = true;
+  void ask(mode === "open" || mode === "ask" ? { type: "setDoor", mode } : { type: "setEnabled", enabled: false })
+    .finally(() => { pending = false; for (const one of doorButtons) one.disabled = false; });
 });
 byId("setup-form").addEventListener("submit", event => { event.preventDefault(); connect(); });
 code.addEventListener("input", () => { code.value = code.value.toUpperCase().replace(/[^A-Z2-9]/g, "").slice(0, 8); });
@@ -224,7 +247,7 @@ for (const field of [address, code]) {
     if (address.value && code.value.length === 8) connect();
   });
 }
-byId("card").addEventListener("click", () => void ask({ type: "focusTarget" }).then(() => { if (!welcome) window.close(); }));
+byId("card").addEventListener("click", () => void ask({ type: last?.door.questions.length ? "focusQuestion" : "focusTarget" }).then(() => { if (!welcome) window.close(); }));
 more.addEventListener("click", () => {
   const open = menu.hidden;
   menu.hidden = !open;

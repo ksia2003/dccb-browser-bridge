@@ -3,8 +3,8 @@
  *
  * Keeps a WebSocket to the person's DCCB HOME relay. Page work arrives as `pipe_*` frames: a thin
  * chrome.debugger channel that agent-browser on the HOME drives (`pc-browser`, lib/pipe.ts).
- * `tool_request` runs the extension's own two tools (fetch, extension). Nothing here asks the
- * person for anything: the AI talks to them in chat (owner 11-08), and the popup only shows state.
+ * `tool_request` runs the extension's own tools (lib/registry.ts). One thing is asked here and not in chat: whether an AI may use this
+ * Chrome at all, when the person chose to be asked (lib/door.ts).
  *
  * Auth: the WebSocket is opened ONLY when `lib/v8-auth` holds a usable profile; a bearer rides as
  * the `bb-bearer.<token>` WebSocket subprotocol (a browser WebSocket cannot set headers, and a
@@ -20,6 +20,7 @@ import { abortAllFetches } from "./lib/tools/fetch";
 import { clearTargetTabIfMatches, focusPopupTarget, installNewTabAdopter, pendingAdoptions, stopAiWork, resumeAiWork, installTabWatch, LAST_WORKSPACE_KEY, listAiTabs, migrateFromTabGroups, ownerOf, removeAiTabs, popupTarget, setAiTabGroupingEnabled, setLastWorkspace } from "./lib/target";
 import * as auth from "./lib/v8-auth";
 import type { ConnectionIssue } from "./lib/v8-auth";
+import { answerDoor, closeDoor, doorView, focusQuestion, forgetChannel, installDoor, leaveDoor, setDoorMode, tidyQuestions, type DoorAnswer, type DoorMode } from "./lib/door";
 import { badgeFor, updateAvailable } from "./lib/badge";
 import { heartbeatTick, type HeartbeatState } from "./lib/heartbeat";
 import "./lib/tools"; // side-effect: registers the tools into the registry
@@ -94,6 +95,7 @@ function installReconnectAlarm(): void {
   chrome.alarms.onAlarm.addListener((alarm) => {
     if (alarm.name !== RECONNECT_ALARM) return;
     void takeUpdate();
+    if (bound) void tidyQuestions();
     // Recovery that does not depend on the socket: an expired token with a refresh that keeps failing
     // (the in-worker retry timer dies with the worker), and an off-notice still waiting for the relay.
     if (auth.isEnabled() && auth.accessTokenStale()) void auth.refreshAccessToken();
@@ -303,6 +305,7 @@ function handleMessage(msg: BridgeMessage, from: WebSocket, expectation: auth.Co
         const name = auth.snapshot().deviceName;
         if (name !== socketName) { sendOn(from, { type: "extension_rename", name }); socketName = name; }
         auth.markConnected();
+        void tellDoor();
       });
       break;
     case "latest_extension_version":
@@ -316,6 +319,9 @@ function handleMessage(msg: BridgeMessage, from: WebSocket, expectation: auth.Co
       }
       // Dispatch never throws: an accepted request always gets exactly one answer, on the socket it came in on.
       void tracked(dispatch(msg)).then(response => sendOn(from, response));
+      break;
+    case "tool_cancel":
+      void leaveDoor(msg.id);
       break;
     case "pipe_open":
       if (bound) void tracked(openPipe(msg.channel, msg.workspace));
@@ -335,6 +341,12 @@ function handleMessage(msg: BridgeMessage, from: WebSocket, expectation: auth.Co
 }
 
 function send(msg: BridgeMessage): void { sendOn(socket, msg); }
+
+/** The relay is told whether this Chrome asks first, so that a caller asks before its work (shared/protocol.ts). */
+async function tellDoor(): Promise<void> {
+  const { mode } = await doorView();
+  if (bound) send({ type: "extension_door", asks: mode === "ask" });
+}
 
 /** Send on a specific socket (an answer goes back where its request came from, never to a successor). */
 function sendOn(target: WebSocket | null, msg: BridgeMessage): void {
@@ -386,8 +398,11 @@ function stopKeepalive(): void {
 // --- Popup ------------------------------------------------------------------
 
 interface PopupRequest {
-  type: "getState" | "setup" | "reconnect" | "setEnabled" | "setDeviceName" | "reset" | "cancelSetup" | "focusTarget";
+  type: "getState" | "setup" | "reconnect" | "setEnabled" | "setDeviceName" | "reset" | "cancelSetup" | "focusTarget" | "setDoor" | "forgetChannel" | "answerDoor" | "focusQuestion";
   enabled?: boolean;
+  mode?: DoorMode;
+  channel?: string;
+  answer?: DoorAnswer;
   address?: string;
   code?: string;
   name?: string;
@@ -410,6 +425,7 @@ async function popupSnapshot() {
     retryReason: snap.retryReason,
     outageStartedAt: snap.outageStartedAt,
     working,
+    door: await doorView(),
     page: tab ? { title: tab.title ?? "", url: tab.url ?? "", favIconUrl: tab.favIconUrl ?? null } : null,
     // The person can limit the extension's site access in Chrome; only they can open it again.
     siteAccess: await chrome.permissions.contains({ origins: ["<all_urls>"] }).catch(() => true),
@@ -417,9 +433,11 @@ async function popupSnapshot() {
 }
 
 /** The toolbar badge: one mark at a time (lib/badge.ts): working dot, OFF, "!" not connected, NEW version. */
-function updateBadge(): void {
+async function updateBadge(): Promise<void> {
+  const { questions } = await doorView();
   const snap = auth.snapshot();
   const mark = badgeFor({
+    asking: questions.length > 0,
     working: pipeChannelCount() > 0,
     state: snap.state,
     retryReason: snap.retryReason,
@@ -430,7 +448,7 @@ function updateBadge(): void {
 }
 
 function pushSnapshot(): void {
-  updateBadge();
+  void updateBadge();
   // Best-effort: there is no receiver while the popup is closed.
   void popupSnapshot().then(snapshot => chrome.runtime.sendMessage({ type: "stateUpdate", snapshot })).catch(() => {});
 }
@@ -478,6 +496,7 @@ async function setEnabledByPerson(on: boolean): Promise<void> {
   // The notice is stored first and cleared only when the relay answers that it has it (deliverOffNotice).
   await chrome.storage.local.set({ [OFF_NOTICE_KEY]: true });
   await stopWorkAndCloseAiTabs(() => auth.setEnabled(false)); // closes the socket and sets state "off"
+  await closeDoor();
   void deliverOffNotice();
 }
 
@@ -532,6 +551,7 @@ async function deliverOffNotice(): Promise<void> {
 async function resetByPerson(): Promise<void> {
   await chrome.storage.local.remove(OFF_NOTICE_KEY);
   await stopWorkAndCloseAiTabs(() => auth.reset());
+  await closeDoor(true);
 }
 
 function installPopupBridge(): void {
@@ -551,6 +571,19 @@ function installPopupBridge(): void {
         return true;
       case "setEnabled":
         void setEnabledByPerson(req.enabled === true).then(reply);
+        return true;
+      case "setDoor":
+        // The two ways of being on: one of them also ends "off".
+        void setDoorMode(req.mode === "ask" ? "ask" : "open").then(() => auth.isEnabled() ? undefined : setEnabledByPerson(true)).then(reply);
+        return true;
+      case "forgetChannel":
+        void forgetChannel(req.channel ?? "").then(reply);
+        return true;
+      case "answerDoor":
+        void answerDoor(req.channel ?? "", req.answer === "once" || req.answer === "always" ? req.answer : "no").then(reply);
+        return true;
+      case "focusQuestion":
+        void focusQuestion().catch(error => log("bringing the question forward failed", String(error))).then(reply);
         return true;
       case "setDeviceName":
         void auth.setDeviceName(req.name ?? "").then(reply);
@@ -609,6 +642,7 @@ export default defineBackground(() => {
     () => pushSnapshot(),
     () => auth.isEnabled() ? null : "Browser Bridge is not connected",
   );
+  installDoor(() => { pushSnapshot(); void tellDoor(); });
   installPopupBridge();
   // A fresh install opens the setup page once: Chrome hides a new extension's icon in the puzzle
   // menu, so the popup alone would leave the person looking for it.

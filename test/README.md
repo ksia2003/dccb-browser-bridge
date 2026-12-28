@@ -13,6 +13,7 @@
   - `cdp-lifecycle.unit.mjs`: attach with focus emulation, detach clean-up
   - `fetch-tool.unit.mjs`: the extension's `fetch`
   - `pipe.unit.mjs`: the relay's CDP endpoint and session with a fake extension and engine
+  - `door.unit.mjs`: who is asked before an AI comes in, how often, and that nothing gets past it; `door.integration.mjs`: the relay's part of it
 
 ## Pipe live check (`pipe.live.mjs`)
 
@@ -25,3 +26,4 @@ Temporary state only. Run it before raising DCCB's pinned agent-browser version:
 npx wxt build && DISPLAY=:77 AGENT_BROWSER=~/.local/share/dccb/agent-browser/0.41.2/agent-browser node test/pipe.live.mjs
 ```
   - `close.live.mjs` (real Chromium, `xvfb-run`): counts Chrome's tabs while the AI works, after `close`, over ten tasks, with two work spaces, and after the person closes the AI's tab
+  - `ask.live.mjs` (real Chromium, `xvfb-run`): the person chose to be asked: the window, each answer, a relay that restarts meanwhile, a stopped command

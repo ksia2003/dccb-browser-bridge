@@ -32,6 +32,7 @@
 
 import * as cdp from "./cdp";
 import { createControlledTab, isControlledTab, listDccbTabs, normalizeWorkspace, removeAiTabs } from "./target";
+import { forgetWaiting, refusalFor } from "./door";
 import type { PipeCommand, PipeEvent, PipeResponse } from "../../shared/protocol";
 
 type Send = (frame: PipeResponse | PipeEvent) => void;
@@ -141,10 +142,18 @@ export function installPipe(sendFrame: Send, changed: () => void, refuse: () => 
   });
 }
 
+/**
+ * An AI's tab never shows Chrome's or an extension's own page: chrome.debugger may drive this extension's, and there an AI could answer
+ * the door (lib/door.ts) for the person.
+ */
+function ordinaryPage(url: unknown): void {
+  if (/^\s*(chrome|chrome-extension|chrome-untrusted|devtools|edge|view-source):/i.test(String(url ?? ""))) throw new Error("an AI tab cannot open Chrome's or an extension's own pages");
+}
+
 /** Open a channel: announce the work space's tabs, opening one background tab only when it has none. */
 export async function openPipe(channel: string, workspaceValue: string): Promise<void> {
   try {
-    const refused = refusal();
+    const refused = refusal() ?? await refusalFor(workspaceValue);
     if (refused) throw new Error(refused);
     const workspace = normalizeWorkspace(workspaceValue);
     const entry: Channel = { workspace, attached: new Set(), known: new Set(), screencasts: new Set() };
@@ -185,6 +194,7 @@ export function closePipe(channel: string): void {
 
 /** The relay socket closed (relay restart, network, service worker): the same as every engine leaving. */
 export function closeAllPipes(): void {
+  forgetWaiting();
   const entries = [...channels.values()];
   channels.clear();
   for (const entry of entries) releaseDebugger(entry);
@@ -304,6 +314,8 @@ async function run(channelId: string, entry: Channel, method: string, params: un
   switch (method) {
     case "chrome.debugger.attach": {
       const tabId = await owned(entry, (params[0] as { tabId?: unknown })?.tabId);
+      const tab = await chrome.tabs.get(tabId);
+      ordinaryPage(tab.pendingUrl || tab.url);
       await cdp.ensureAttached(tabId);
       entry.attached.add(tabId);
       return {};
@@ -319,6 +331,7 @@ async function run(channelId: string, entry: Channel, method: string, params: un
       if (!entry.attached.has(tabId)) throw new Error(`tab ${tabId} is not attached`);
       const cdpMethod = String(params[1]);
       const cdpParams = (params[2] ?? {}) as Record<string, unknown>;
+      if (cdpMethod === "Page.navigate") ordinaryPage(cdpParams.url);
       if (cdpMethod.startsWith("Input.")) return await cdp.sendInput(tabId, cdpMethod, cdpParams, { sessionId: target.sessionId, draw: drawFrame }) ?? {};
       if (cdpMethod === "Page.startScreencast" && !target.sessionId) entry.screencasts.add(tabId);
       if (cdpMethod === "Page.stopScreencast" && !target.sessionId) entry.screencasts.delete(tabId);
@@ -327,6 +340,7 @@ async function run(channelId: string, entry: Channel, method: string, params: un
     }
     case "chrome.tabs.create": {
       const url = (params[0] as { url?: string } | undefined)?.url;
+      ordinaryPage(url);
       const tab = await createControlledTab(url || "about:blank", entry.workspace);
       entry.known.add(tab.id!);
       if (channels.get(channelId) !== entry) void closeBlankTabs(entry.workspace);   // the engine left while Chrome made it
@@ -347,7 +361,7 @@ export async function handlePipeCommand(frame: PipeCommand): Promise<void> {
   const response: PipeResponse = { type: "pipe_response", channel: frame.channel, id: frame.id };
   try {
     if (!entry) throw new Error("this Chrome work space was closed; reconnect");
-    const refused = refusal();
+    const refused = refusal() ?? await refusalFor(entry.workspace);
     if (refused) throw new Error(refused);
     response.result = await run(frame.channel, entry, frame.method, Array.isArray(frame.params) ? frame.params : []);
   } catch (error) {

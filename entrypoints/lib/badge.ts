@@ -13,11 +13,12 @@ export function updateAvailable(version: string, latest: string | null, fromStor
 }
 
 /**
- * One mark at a time, by precedence: the AI working (a dot) > switched off ("OFF") > not connected
+ * One mark at a time, by precedence: a question that waits for the person ("?") > the AI working (a dot) > switched off ("OFF") > not connected
  * ("!": the login ended, the address is wrong, or a connection attempt failed) > a newer version ("NEW").
  * A Chrome that was never set up, and one that is still making its first attempt, show nothing.
  */
-export function badgeFor(input: { working: boolean; state: AuthState; retryReason: ConnectionIssue | null; updateAvailable: boolean }): BadgeMark {
+export function badgeFor(input: { asking?: boolean; working: boolean; state: AuthState; retryReason: ConnectionIssue | null; updateAvailable: boolean }): BadgeMark {
+  if (input.asking) return { text: "?", color: "#d97706" };
   if (input.working) return { text: " ", color: "#6d5efc" };
   if (input.state === "off") return { text: "OFF", color: "#8a8f98" };
   const disconnected = input.state === "login_ended" || input.state === "address_error"

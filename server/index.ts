@@ -102,6 +102,8 @@ interface ConnectedBrowser {
   name: string;
   connectedAt: string;
   version: string | null;
+  /** This Chrome asks the person before an AI uses it (its `extension_door`): callers send the tool `enter` first. */
+  asks?: boolean;
   /** Set when the extension said the person switched it off; the socket is about to close. */
   switchedOffAt?: string;
   /**
@@ -578,6 +580,11 @@ function handleConnection(
         }
         break;
       }
+      case "extension_door": {
+        const current = browsers.get(id);
+        if (current?.ws === ws) current.asks = msg.asks === true;
+        break;
+      }
       case "extension_rename": {
         const current = browsers.get(id);
         const renamed = typeof msg.name === "string" ? msg.name.trim().slice(0, 40) : "";
@@ -687,10 +694,10 @@ function switchedOffError(id: string): ToolDispatchError {
 }
 
 /** Snapshot of currently-connected browsers (for the list endpoint / errors). */
-function listBrowsers(): { id: string; name: string; connectedAt: string; version: string | null; address?: string }[] {
+function listBrowsers(): { id: string; name: string; connectedAt: string; version: string | null; address?: string; asks?: true }[] {
   return [...browsers.values()]
     .filter(isAvailable)
-    .map(({ id, name, connectedAt, version, address }) => ({ id, name, connectedAt, version, ...(address ? { address } : {}) }));
+    .map(({ id, name, connectedAt, version, address, asks }) => ({ id, name, connectedAt, version, ...(address ? { address } : {}), ...(asks ? { asks } : {}) }));
 }
 
 /** Browsers the person switched off, for listings; absent when there are none (old callers see no change). */
@@ -754,8 +761,8 @@ function resolveTarget(target?: string): ConnectedBrowser {
  * follows {@link resolveTarget}. Rejects with `ToolDispatchError` (no_extension
  * / unknown_target / ambiguous) when no single browser can be chosen, and
  * `timeout` if the response doesn't arrive within REQUEST_TIMEOUT_MS. `fetch`
- * has no relay timer: it ends with the extension's response or the browser
- * connection closing. A
+ * and `enter` (a person answers it) have no relay timer: they end with the
+ * extension's response or the browser connection closing. A
  * non-undefined `ToolResponse.error` is surfaced by the CALLER (it's a valid,
  * resolved response on the wire), not here.
  */
@@ -781,8 +788,8 @@ export function invokeTool(
       args,
     };
 
-    // fetch ends on the extension's own limits.
-    const timer = tool === "fetch" ? undefined : setTimeout(() => {
+    // fetch ends on the extension's own limits, enter with the person's answer.
+    const timer = tool === "fetch" || tool === "enter" ? undefined : setTimeout(() => {
       pending.delete(request.id);
       reject(new ToolDispatchError(`tool timeout: ${tool}`, "timeout"));
     }, REQUEST_TIMEOUT_MS);
@@ -794,6 +801,7 @@ export function invokeTool(
       if (!pending.has(request.id)) return;
       if (timer) clearTimeout(timer);
       pending.delete(request.id);
+      if (tool === "enter") send(browser.ws, { type: "tool_cancel", id: request.id });   // nobody waits: its question goes
       reject(new ToolDispatchError(`caller closed: ${tool}`, "timeout"));
     }, { once: true });
     send(browser.ws, request);

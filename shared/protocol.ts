@@ -26,6 +26,12 @@ export interface ToolError {
   code?: string;
 }
 
+/** Server → extension (6.3.0): whoever waited for this ToolRequest has gone. Sent for `enter`, whose question then goes too. */
+export interface ToolCancel {
+  id: string;
+  type: "tool_cancel";
+}
+
 /** Extension → server: result (or error) for a prior ToolRequest. */
 export interface ToolResponse {
   id: string;
@@ -90,6 +96,15 @@ export const EXTENSION_SILENCE_TIMEOUT_MS = 50_000;
 export interface LatestExtensionVersion {
   type: "latest_extension_version";
   version: string | null;
+}
+
+/**
+ * Extension → relay (6.3.0), after binding and at each change: whether this Chrome asks the person before an AI uses it. The relay only
+ * tells callers so (`asks` in /browsers), who then send `enter` first; the extension itself refuses who did not. An older relay ignores it.
+ */
+export interface ExtensionDoor {
+  type: "extension_door";
+  asks: boolean;
 }
 
 /** Liveness reply (server → extension). */
@@ -159,7 +174,7 @@ export interface PipeEvent {
 export const PIPE_MIN_EXTENSION_VERSION = "1.1.0";
 
 /** Any message that can cross the wire in either direction. */
-export type BridgeMessage = ToolRequest | ToolResponse | Ping | Pong | RelayBinding | ExtensionHello | ExtensionSwitchedOff | SwitchedOffAck | ExtensionRename | LatestExtensionVersion
+export type BridgeMessage = ToolRequest | ToolResponse | Ping | Pong | RelayBinding | ExtensionHello | ExtensionSwitchedOff | SwitchedOffAck | ExtensionRename | ExtensionDoor | ToolCancel | LatestExtensionVersion
   | PipeOpen | PipeClose | PipeCommand | PipeResponse | PipeEvent;
 
 /** Chrome's manifest version for this release line is three numeric components. */
