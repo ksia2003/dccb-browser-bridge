@@ -5,13 +5,13 @@
  * close + the extension's close tool, as `pc-browser close`) leaves none of them; ten tasks in a row
  * leave nothing behind; two work spaces closing in turn each close only their own; a tab the person
  * closes stops nothing; a tab nothing was opened in goes when the engine leaves; a new version from the
- * store goes in when the AI has nothing open. Pages come from a local server, so no network is needed.
+ * store goes in when the AI has nothing open; files of this server arrive whole in a page's file fields. Pages come from a local server, so no network is needed.
  *
  *   npx wxt build && xvfb-run -a -s "-screen 0 1280x800x24" node test/close.live.mjs [screenshot folder]
  */
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -130,6 +130,34 @@ try {
   await pcClose("task", "default");
   await count("3. close", 0);
   shot("2-closed");
+
+  // 3b. Files of this server into file fields: a hidden one, one in a frame, two of one name, and a large one, all read back in the page.
+  must("files", "--cdp", cdp("default"), "open", page("/work?files"));
+  must("files", "eval", `document.body.innerHTML='<input type=file id=one style=display:none><input type=file id=many multiple><iframe id=inner srcdoc="<input type=file id=framed>"></iframe>';window.heard=[];addEventListener('input',e=>heard.push('input '+e.target.id));addEventListener('change',e=>heard.push('change '+e.target.id));1`);
+  const put = (folder, name, bytes) => { mkdirSync(join(temp, folder), { recursive: true }); writeFileSync(join(temp, folder, name), bytes); return join(temp, folder, name); };
+  const hash = bytes => createHash("sha256").update(bytes).digest("hex");
+  const large = randomBytes(60 * 1024 * 1024 + 7);
+  const [first, second, film] = [put("a", "신청서.pdf", "%PDF first"), put("b", "신청서.pdf", "%PDF the second"), put("a", "film.mp4", large)];
+  const has = field => { const said = ab("files", "eval", `(async () => JSON.stringify(await Promise.all([...${field}.files].map(async f => [f.name, f.type, f.size, [...new Uint8Array(await crypto.subtle.digest('SHA-256', await f.arrayBuffer()))].map(b => b.toString(16).padStart(2, '0')).join('')]))))()`); return JSON.parse(JSON.parse(said.out)); };
+  const upload = (...args) => { const said = ab("files", "upload", ...args); assert.ok(said.ok, said.out); };
+  upload("#one", first);
+  assert.deepEqual(await has("one"), [["신청서.pdf", "application/pdf", 10, hash("%PDF first")]]);
+  upload("#many", first, second);
+  assert.deepEqual((await has("many")).map(file => file[3]), [hash("%PDF first"), hash("%PDF the second")]);
+  const uploadStart = Date.now();
+  upload("#one", film);
+  const uploadMs = Date.now() - uploadStart;
+  assert.deepEqual(await has("one"), [["film.mp4", "video/mp4", large.length, hash(large)]]);
+  assert.deepEqual(JSON.parse(JSON.parse(ab("files", "eval", "JSON.stringify(heard)").out)), ["input one", "change one", "input many", "change many", "input one", "change one"]);
+  const framed = /ref=(e\d+)/.exec(ab("files", "snapshot", "-i").out.split("\n").filter(line => /ref=/.test(line)).at(-1))[1];
+  upload(`@${framed}`, second);
+  assert.equal((await has("inner.contentDocument.querySelector('input')"))[0]?.[3], hash("%PDF the second"));
+  assert.match(ab("files", "upload", "#one", first, second).out, /one file at a time/);
+  assert.match(ab("files", "upload", "body", first).out, /takes no files/);
+  assert.equal((await has("one"))[0][0], "film.mp4", "a refused upload leaves the field as it was");
+  await pcClose("files", "default");
+  await count("3b. files uploaded, closed", 0);
+  rows.push(`3b. upload: hidden field, frame, two of one name, 60 MB in ${uploadMs} ms`);
 
   // 4. Ten tasks in a row leave nothing behind.
   for (let n = 1; n <= 10; n++) {

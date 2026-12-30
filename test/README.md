@@ -25,5 +25,5 @@ Temporary state only. Run it before raising DCCB's pinned agent-browser version:
 ```bash
 npx wxt build && DISPLAY=:77 AGENT_BROWSER=~/.local/share/dccb/agent-browser/0.41.2/agent-browser node test/pipe.live.mjs
 ```
-  - `close.live.mjs` (real Chromium, `xvfb-run`): counts Chrome's tabs while the AI works, after `close`, over ten tasks, with two work spaces, and after the person closes the AI's tab
+  - `close.live.mjs` (real Chromium, `xvfb-run`): counts Chrome's tabs while the AI works, after `close`, over ten tasks, with two work spaces, and after the person closes the AI's tab; also uploads files of this server into file fields and reads them back
   - `ask.live.mjs` (real Chromium, `xvfb-run`): the person chose to be asked: the window, each answer, a relay that restarts meanwhile, a stopped command

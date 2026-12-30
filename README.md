@@ -18,7 +18,7 @@
   - `popup/`: 팝업(라이트/다크). 연결 상태(연결 전·연결됨·AI 작업 중·재연결 중·꺼 둠)와 AI가 보고 있는 페이지 카드(누르면 그 탭으로), "AI가 이 Chrome 쓰기"(전부 허용·허락·끔)와 계속 허락한 채널, "다시 연결"(새 주소·코드), ⋮ 메뉴의 기기 이름과 "연결 정보 지우기". `?welcome=1`은 새로 설치했을 때 열리는 연결 페이지
 - `server/` — Node relay(tsx)
   - `index.ts`: 확장 WS, HOME 제어 HTTP(`/send`·`/browsers`·`/api/enroll/*`·`/api/auth/refresh`), `/cdp/<작업 공간>` CDP 끝점
-  - `pipe/`: Playwright cdpRelay·browserModel 이식 + agent-browser 탭 찾기 흉내, 한 작업 공간에 엔진 하나
+  - `pipe/`: Playwright cdpRelay·browserModel 이식 + agent-browser 탭 찾기 흉내, 한 작업 공간에 엔진 하나. `upload.ts`는 파일 올리기: 명령에 적힌 서버의 파일을 읽어 페이지의 파일 칸에 넣는다
   - `auth.ts`·`enrollment.ts`·`public-door.ts`·`peer-uid.ts`: v8 등록과 1.0.9 계정 확인
 - `shared/protocol.ts` — 와이어 타입.
 

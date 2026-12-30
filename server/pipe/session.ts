@@ -24,10 +24,12 @@
 //     tab, Target.createTarget opens an inactive tab for the work space;
 //   - Target discovery for Puppeteer-style clients (agent-browser);
 //   - Browser.close closes only the work space's own tabs; browser-context commands never reach the
-//     person's Chrome.
+//     person's Chrome;
+//   - DOM.setFileInputFiles is done by the relay (upload.ts), 2026-12-30.
 
 import { BrowserModel, type CDPMessage } from "./browserModel.js";
 import type { ExtensionEventsV2 } from "./protocol.js";
+import { setFiles } from "./upload.js";
 
 /** Commands an engine may send that must not act on a person's whole browser. */
 const REFUSED_BROWSER_COMMANDS = new Set([
@@ -42,6 +44,10 @@ const REFUSED_BROWSER_COMMANDS = new Set([
 const READY_TIMEOUT_MS = 15_000;
 /** Longer than any extension-side limit (input 5 s, screenshot fallback ~10 s), so the extension answers first. */
 const COMMAND_TIMEOUT_MS = 60_000;
+/** agent-browser gives a command 30 s and then calls it failed. Files that take longer are answered before that, and go on. */
+const UPLOAD_ANSWER_MS = 25_000;
+/** How long the end of such an upload is kept for the engine that asks again. */
+const UPLOAD_KEPT_MS = 30_000;
 
 export interface PipeSessionOptions {
   channel: string;
@@ -58,6 +64,7 @@ export class PipeSession {
   private readonly toClient: PipeSessionOptions["toClient"];
   private lastId = 0;
   private readonly callbacks = new Map<number, { resolve: (value: unknown) => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout> }>();
+  private readonly uploads = new Map<string, { done: Promise<void>; sent: string }>();
   private closed = false;
   private readonly readyPromise: Promise<void>;
   private resolveReady!: () => void;
@@ -190,7 +197,29 @@ export class PipeSession {
         return { targetInfo: this.model.getTargetInfo(sessionId) };
     }
     if (!sessionId) return await this.model.sendBrowserCommand(method, params);
+    if (method === "DOM.setFileInputFiles") return await this.upload(sessionId, params ?? {});
     return await this.model.sendCommand(sessionId, method, params);
+  }
+
+  /** The same command given again while its files are on their way waits for those; it does not send them twice. */
+  private async upload(sessionId: string, params: Record<string, unknown>): Promise<unknown> {
+    const key = JSON.stringify([sessionId, params]);
+    let upload = this.uploads.get(key);
+    if (!upload) {
+      const begun = { done: Promise.resolve(), sent: "" };
+      const forget = () => { if (this.uploads.get(key) === begun) this.uploads.delete(key); };
+      begun.done = setFiles((method, given) => this.model.sendCommand(sessionId, method, given), params, (bytes, all) => { begun.sent = `${(bytes / 1e6).toFixed(1)} of ${(all / 1e6).toFixed(1)} MB`; });
+      begun.done.catch(() => undefined).finally(() => setTimeout(forget, UPLOAD_KEPT_MS).unref());
+      this.uploads.set(key, upload = begun);
+    }
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const waiting = new Promise<"waiting">(resolve => { timer = setTimeout(resolve, UPLOAD_ANSWER_MS, "waiting"); });
+    const end = await Promise.race([upload.done.then(() => "done" as const, (error: Error) => error), waiting]);
+    clearTimeout(timer);
+    if (end === "waiting") throw new Error(`upload still on its way: ${upload.sent}. Give the same upload again to wait for it`);
+    this.uploads.delete(key);
+    if (end !== "done") throw end;
+    return {};
   }
 
   close(reason: string): void {

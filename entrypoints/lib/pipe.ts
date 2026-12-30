@@ -184,7 +184,7 @@ export function closePipe(channel: string): void {
   const entry = channels.get(channel);
   if (!entry) return;
   channels.delete(channel);
-  // The engine left (pc-browser's 3 idle minutes, a crash, or before `close`). Its pages stay for the
+  // The engine left (idle for long, a crash, or before `close`). Its pages stay for the
   // next engine of this work space; nothing closes on a timer (owner 11-08). The debugger lets go so
   // Chrome's "started debugging" bar goes away; the next engine attaches again.
   releaseDebugger(entry);

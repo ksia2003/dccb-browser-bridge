@@ -1,6 +1,10 @@
 /** Pipe relay (1.1.0): the engine-facing CDP session and endpoint, with a fake extension and a fake engine. */
 import assert from "node:assert/strict";
+import { randomBytes } from "node:crypto";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { WebSocket } from "ws";
 import { PipeSession } from "../server/pipe/session.ts";
 import { createPipeEndpoint, PIPE_EXTENSION_INCIDENT } from "../server/pipe/endpoint.ts";
@@ -103,6 +107,71 @@ function harness() {
   await new Promise(resolve => setTimeout(resolve, 20));
   assert.deepEqual((await call("Target.getTargets", {})).result.targetInfos.map(target => target.targetId), ["T10", "T11"], "it is offered once it answers");
   console.log("  PASS  a tab that does not answer holds up no other tab of the work space");
+}
+
+{
+  // Files of this server reach a page of the person's Chrome: the relay reads them and gives their bytes to the field (Chrome refuses the engine's own way).
+  const folder = mkdtempSync(join(tmpdir(), "bb-upload-"));
+  const put = (name, bytes) => { writeFileSync(join(folder, name), bytes); return join(folder, name); };
+  const big = randomBytes(2_500_000), form = put("참가 신청서.pdf", "%PDF-1.7 a form"), film = put("film.mp4", big);
+  // The page: a file field whose functions run here.
+  const page = (multiple = true) => {
+    const { extension, session, call } = harness();
+    const field = { tagName: "INPUT", type: "file", multiple, files: [], events: [], dispatchEvent(event) { this.events.push(event.type); } };
+    const objects = new Map(), sent = [];
+    globalThis.DataTransfer = class { files = []; items = { add: file => this.files.push(file) }; };
+    const answer = extension.answer;
+    const gate = { slow: 0 };
+    extension.answer = (method, params) => {
+      if (method !== "chrome.debugger.sendCommand" || !/^(DOM|Runtime)\./.test(params[1])) return answer(method, params);
+      sent.push(params[1]);
+      if (params[1] === "DOM.resolveNode") objects.set("field", field);
+      if (params[1] === "DOM.resolveNode") return { object: { objectId: "field" } };
+      if (params[1] === "Runtime.releaseObject") { objects.delete(params[2].objectId); return {}; }
+      assert.equal(params[1], "Runtime.callFunctionOn", "nothing else reaches Chrome");
+      const { objectId, functionDeclaration, arguments: args } = params[2];
+      try {
+        const value = (0, eval)(`(${functionDeclaration})`).apply(objects.get(objectId), args.map(arg => arg.objectId ? objects.get(arg.objectId) : arg.value));
+        if (typeof value !== "object") return { result: { type: "undefined" } };
+        objects.set("held", value);
+        return { result: { objectId: "held" } };
+      } catch (error) { return { result: {}, exceptionDetails: { text: "Uncaught", exception: { description: String(error) } } }; }
+    };
+    const plain = session.toExtension;
+    session.toExtension = frame => { if (gate.slow && frame.params[1] === "Runtime.callFunctionOn") setTimeout(() => plain(frame), gate.slow); else plain(frame); };
+    return { field, sent, gate, objects, upload: async files => {
+      await call("Target.setDiscoverTargets", { discover: true });
+      return call("DOM.setFileInputFiles", { files, backendNodeId: 77 }, "pw-tab-1");
+    } };
+  };
+  try {
+    const { field, upload, objects } = page();
+    const done = await upload([form, film]);
+    assert.deepEqual(done.result, {}, done.error?.message);
+    assert.deepEqual(field.files.map(file => [file.name, file.type, file.size]), [["참가 신청서.pdf", "application/pdf", 15], ["film.mp4", "video/mp4", big.length]]);
+    assert.ok(Buffer.from(await field.files[1].arrayBuffer()).equals(big), "every byte arrives");
+    assert.deepEqual(field.events, ["input", "change"]);
+    await new Promise(resolve => setTimeout(resolve, 5));
+    assert.equal(objects.size, 0, "nothing is held in the page afterwards");
+    assert.deepEqual((await upload([])).result, {});
+
+    const one = page(false);
+    assert.match((await one.upload([form, film])).error.message, /one file at a time/);
+    for (const [files, why] of [[[join(folder, "none.pdf")], /no such file on this server/], [["form.pdf"], /full path/], [[folder], /is not a file|cannot be read/]]) {
+      const bad = page();
+      assert.match((await bad.upload(files)).error.message, why);
+      assert.ok(!bad.sent.includes("Runtime.callFunctionOn"), "the page was not touched");
+    }
+
+    // Longer than the engine waits for: it is told before it gives up, and asking again waits for the same files.
+    const slow = page();
+    slow.gate.slow = 6_000;                               // begin, three pieces, file, choose: 36 s
+    assert.match((await slow.upload([film])).error.message, /still on its way: \d\.\d of 2\.5 MB/);
+    assert.deepEqual((await slow.upload([film])).result, {});
+    assert.equal(slow.field.files.length, 1);
+    assert.equal(slow.sent.filter(method => method === "Runtime.callFunctionOn").length, 6, "they were sent once");
+    console.log("  PASS  files of this server reach a file field of the person's Chrome, large ones too");
+  } finally { rmSync(folder, { recursive: true, force: true }); }
 }
 
 {
